@@ -19,6 +19,10 @@ enum class NodeType {
 class Node {
 public:
     Node(std::string name, NodeType type);
+    virtual ~Node() = default;
+
+    Node(const Node&) = delete;
+    Node& operator=(const Node&) = delete;
 
     const std::string& name() const;
     NodeType type() const;
@@ -27,7 +31,7 @@ public:
     Interface* getInterface(int portNumber) const;
     bool removeInterface(int portNumber);
 
-    void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes);
+    virtual void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes);
 
 private:
     std::string name_;
