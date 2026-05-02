@@ -8,7 +8,6 @@ CXXFLAGS := -Wall -Wextra -std=c++17 -I include
 SRC_DIR     := src
 OBJ_DIR     := build
 BIN_DIR     := bin
-INCLUDE_DIR := include
 
 # Target executable
 TARGET := $(BIN_DIR)/magi_system
