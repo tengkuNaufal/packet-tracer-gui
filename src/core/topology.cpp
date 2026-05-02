@@ -1,0 +1,499 @@
+#include "core/topology.hpp"
+
+#include "core/interface.hpp"
+#include "lib/json.hpp"
+
+#include <algorithm>
+#include <ostream>
+#include <stdexcept>
+#include <utility>
+
+namespace magi {
+
+namespace {
+
+struct EndpointSpec {
+    std::string name;
+    int port;
+};
+
+EndpointSpec parseEndpointSpec(const std::string& spec) {
+    auto colon = spec.find(':');
+    if (colon == std::string::npos) {
+        return EndpointSpec{spec, -1};
+    }
+    std::string name = spec.substr(0, colon);
+    std::string portStr = spec.substr(colon + 1);
+    if (name.empty() || portStr.empty()) {
+        throw std::runtime_error("Invalid endpoint specification: " + spec);
+    }
+    int port = std::stoi(portStr);
+    return EndpointSpec{std::move(name), port};
+}
+
+int defaultPortFor(const Node* node) {
+    if (node->type() == NodeType::Host) return 1;
+    throw std::runtime_error("Port number required for non-host device: " + node->name());
+}
+
+std::string formatEndpoint(const Interface* iface) {
+    NodeType type = iface->node()->type();
+    if (type == NodeType::Host && iface->portNumber() == 1) {
+        return iface->node()->name();
+    }
+    return iface->node()->name() + ":" + std::to_string(iface->portNumber());
+}
+
+const char* nodeTypeLabel(NodeType type) {
+    switch (type) {
+        case NodeType::Host: return "host";
+        case NodeType::Switch: return "switch";
+        case NodeType::Router: return "router";
+    }
+    return "unknown";
+}
+
+} // namespace
+
+Topology::Topology() = default;
+Topology::~Topology() {
+    clear();
+}
+
+Node* Topology::createHost(const std::string& name,
+                           std::string ipAddress,
+                           std::string defaultGateway) {
+    if (nodes_.count(name)) {
+        throw std::runtime_error("Node already exists: " + name);
+    }
+    auto node = std::make_shared<Node>(name, NodeType::Host);
+    node->addInterface(1);
+    Node* raw = node.get();
+    nodes_.emplace(name, std::move(node));
+    hostMeta_[name] = HostMetadata{std::move(ipAddress), std::move(defaultGateway)};
+    return raw;
+}
+
+Node* Topology::createSwitch(const std::string& name,
+                             int numPorts,
+                             std::vector<VlanConfig> vlans) {
+    if (nodes_.count(name)) {
+        throw std::runtime_error("Node already exists: " + name);
+    }
+    if (numPorts <= 0) {
+        throw std::invalid_argument("Switch must have at least one port");
+    }
+    auto node = std::make_shared<Node>(name, NodeType::Switch);
+    Node* raw = node.get();
+    nodes_.emplace(name, std::move(node));
+    switchMeta_[name] = SwitchMetadata{numPorts, std::move(vlans)};
+    return raw;
+}
+
+Node* Topology::createRouter(const std::string& name,
+                             std::vector<RouterInterfaceConfig> interfaces,
+                             std::vector<RouteEntry> routingTable) {
+    if (nodes_.count(name)) {
+        throw std::runtime_error("Node already exists: " + name);
+    }
+    auto node = std::make_shared<Node>(name, NodeType::Router);
+    for (const auto& cfg : interfaces) {
+        node->addInterface(cfg.port);
+    }
+    Node* raw = node.get();
+    nodes_.emplace(name, std::move(node));
+    routerMeta_[name] = RouterMetadata{std::move(interfaces), std::move(routingTable)};
+    return raw;
+}
+
+bool Topology::removeNode(const std::string& name) {
+    auto it = nodes_.find(name);
+    if (it == nodes_.end()) return false;
+
+    Node* node = it->second.get();
+    auto removed = std::remove_if(links_.begin(), links_.end(),
+        [node](const std::unique_ptr<Link>& link) {
+            bool touches =
+                (link->interfaceA() && link->interfaceA()->node() == node) ||
+                (link->interfaceB() && link->interfaceB()->node() == node);
+            if (touches) link->disconnect();
+            return touches;
+        });
+    links_.erase(removed, links_.end());
+
+    nodes_.erase(it);
+    hostMeta_.erase(name);
+    switchMeta_.erase(name);
+    routerMeta_.erase(name);
+    return true;
+}
+
+Node* Topology::getNode(const std::string& name) const {
+    auto it = nodes_.find(name);
+    return it != nodes_.end() ? it->second.get() : nullptr;
+}
+
+bool Topology::hasNode(const std::string& name) const {
+    return nodes_.count(name) > 0;
+}
+
+Link* Topology::link(const std::string& deviceA, int portA,
+                     const std::string& deviceB, int portB,
+                     int delayMs) {
+    Node* a = getNode(deviceA);
+    Node* b = getNode(deviceB);
+    if (!a) throw std::runtime_error("Unknown device: " + deviceA);
+    if (!b) throw std::runtime_error("Unknown device: " + deviceB);
+    if (a == b && portA == portB) {
+        throw std::runtime_error("Cannot link an interface to itself");
+    }
+
+    Interface* ifaceA = a->getInterface(portA);
+    if (!ifaceA) ifaceA = a->addInterface(portA);
+    Interface* ifaceB = b->getInterface(portB);
+    if (!ifaceB) ifaceB = b->addInterface(portB);
+
+    if (ifaceA->isConnected()) {
+        throw std::runtime_error(deviceA + ":" + std::to_string(portA) + " is already connected");
+    }
+    if (ifaceB->isConnected()) {
+        throw std::runtime_error(deviceB + ":" + std::to_string(portB) + " is already connected");
+    }
+
+    auto linkPtr = std::make_unique<Link>(ifaceA, ifaceB, delayMs);
+    Link* raw = linkPtr.get();
+    links_.push_back(std::move(linkPtr));
+    return raw;
+}
+
+Link* Topology::link(const std::string& endpointA,
+                     const std::string& endpointB,
+                     int delayMs) {
+    EndpointSpec a = parseEndpointSpec(endpointA);
+    EndpointSpec b = parseEndpointSpec(endpointB);
+    Node* nodeA = getNode(a.name);
+    Node* nodeB = getNode(b.name);
+    if (!nodeA) throw std::runtime_error("Unknown device: " + a.name);
+    if (!nodeB) throw std::runtime_error("Unknown device: " + b.name);
+    int portA = (a.port < 0) ? defaultPortFor(nodeA) : a.port;
+    int portB = (b.port < 0) ? defaultPortFor(nodeB) : b.port;
+    return link(a.name, portA, b.name, portB, delayMs);
+}
+
+bool Topology::unlink(const std::string& deviceA, int portA,
+                      const std::string& deviceB, int portB) {
+    Node* a = getNode(deviceA);
+    Node* b = getNode(deviceB);
+    if (!a || !b) return false;
+
+    Interface* ifaceA = a->getInterface(portA);
+    Interface* ifaceB = b->getInterface(portB);
+    if (!ifaceA || !ifaceB) return false;
+
+    auto it = std::find_if(links_.begin(), links_.end(),
+        [ifaceA, ifaceB](const std::unique_ptr<Link>& link) {
+            return link->connects(ifaceA, ifaceB);
+        });
+    if (it == links_.end()) return false;
+
+    (*it)->disconnect();
+    links_.erase(it);
+    return true;
+}
+
+bool Topology::unlink(const std::string& endpointA, const std::string& endpointB) {
+    EndpointSpec a = parseEndpointSpec(endpointA);
+    EndpointSpec b = parseEndpointSpec(endpointB);
+    Node* nodeA = getNode(a.name);
+    Node* nodeB = getNode(b.name);
+    if (!nodeA || !nodeB) return false;
+    int portA = (a.port < 0) ? defaultPortFor(nodeA) : a.port;
+    int portB = (b.port < 0) ? defaultPortFor(nodeB) : b.port;
+    return unlink(a.name, portA, b.name, portB);
+}
+
+void Topology::clear() {
+    for (auto& l : links_) l->disconnect();
+    links_.clear();
+    nodes_.clear();
+    hostMeta_.clear();
+    switchMeta_.clear();
+    routerMeta_.clear();
+}
+
+std::vector<Node*> Topology::hosts() const {
+    std::vector<Node*> result;
+    for (const auto& entry : nodes_) {
+        if (entry.second->type() == NodeType::Host) {
+            result.push_back(entry.second.get());
+        }
+    }
+    return result;
+}
+
+std::vector<Node*> Topology::switches() const {
+    std::vector<Node*> result;
+    for (const auto& entry : nodes_) {
+        if (entry.second->type() == NodeType::Switch) {
+            result.push_back(entry.second.get());
+        }
+    }
+    return result;
+}
+
+std::vector<Node*> Topology::routers() const {
+    std::vector<Node*> result;
+    for (const auto& entry : nodes_) {
+        if (entry.second->type() == NodeType::Router) {
+            result.push_back(entry.second.get());
+        }
+    }
+    return result;
+}
+
+const std::vector<std::unique_ptr<Link>>& Topology::links() const {
+    return links_;
+}
+
+const HostMetadata* Topology::hostMeta(const std::string& name) const {
+    auto it = hostMeta_.find(name);
+    return it != hostMeta_.end() ? &it->second : nullptr;
+}
+
+const SwitchMetadata* Topology::switchMeta(const std::string& name) const {
+    auto it = switchMeta_.find(name);
+    return it != switchMeta_.end() ? &it->second : nullptr;
+}
+
+const RouterMetadata* Topology::routerMeta(const std::string& name) const {
+    auto it = routerMeta_.find(name);
+    return it != routerMeta_.end() ? &it->second : nullptr;
+}
+
+void Topology::print(std::ostream& out) const {
+    auto hostList = hosts();
+    auto switchList = switches();
+    auto routerList = routers();
+
+    out << "Topology snapshot\n";
+    out << "  Hosts (" << hostList.size() << "):\n";
+    for (Node* h : hostList) {
+        const auto* meta = hostMeta(h->name());
+        out << "    - " << h->name();
+        if (meta && !meta->ipAddress.empty()) out << "  ip=" << meta->ipAddress;
+        if (meta && !meta->defaultGateway.empty()) out << "  gw=" << meta->defaultGateway;
+        if (Interface* iface = h->getInterface(1)) {
+            out << "  mac=" << iface->macAddress();
+        }
+        out << '\n';
+    }
+
+    out << "  Switches (" << switchList.size() << "):\n";
+    for (Node* s : switchList) {
+        const auto* meta = switchMeta(s->name());
+        out << "    - " << s->name();
+        if (meta) out << "  ports=" << meta->numPorts;
+        out << '\n';
+        if (meta) {
+            for (const auto& v : meta->vlans) {
+                out << "        port " << v.port << " " << v.mode;
+                if (v.mode == "access") out << " vlan=" << v.vlanId;
+                out << '\n';
+            }
+        }
+    }
+
+    out << "  Routers (" << routerList.size() << "):\n";
+    for (Node* r : routerList) {
+        const auto* meta = routerMeta(r->name());
+        out << "    - " << r->name() << '\n';
+        if (meta) {
+            for (const auto& iface : meta->interfaces) {
+                out << "        port " << iface.port << " ip=" << iface.ipAddress;
+                if (Interface* intf = r->getInterface(iface.port)) {
+                    out << " mac=" << intf->macAddress();
+                }
+                out << '\n';
+            }
+            if (!meta->routingTable.empty()) {
+                out << "        routing table:\n";
+                for (const auto& rt : meta->routingTable) {
+                    out << "          " << rt.destination
+                        << " via " << rt.nextHop
+                        << " (port " << rt.interfacePort << ")\n";
+                }
+            }
+        }
+    }
+
+    out << "  Links (" << links_.size() << "):\n";
+    for (const auto& l : links_) {
+        Interface* a = l->interfaceA();
+        Interface* b = l->interfaceB();
+        if (!a || !b) continue;
+        out << "    - " << formatEndpoint(a)
+            << " <-> " << formatEndpoint(b)
+            << "  delay=" << l->delayMs() << "ms\n";
+    }
+
+    (void)nodeTypeLabel;
+}
+
+void Topology::save(const std::string& filename) const {
+    json::Value root = json::Value::makeObject();
+
+    json::Value hostsArr = json::Value::makeArray();
+    for (Node* h : hosts()) {
+        const auto* meta = hostMeta(h->name());
+        json::Value entry = json::Value::makeObject();
+        entry["name"] = h->name();
+        if (meta) {
+            if (!meta->ipAddress.empty()) entry["ip_address"] = meta->ipAddress;
+            if (!meta->defaultGateway.empty()) entry["default_gateway"] = meta->defaultGateway;
+        }
+        hostsArr.push(std::move(entry));
+    }
+    root["hosts"] = std::move(hostsArr);
+
+    json::Value switchesArr = json::Value::makeArray();
+    for (Node* s : switches()) {
+        const auto* meta = switchMeta(s->name());
+        json::Value entry = json::Value::makeObject();
+        entry["name"] = s->name();
+        if (meta) {
+            entry["num_ports"] = meta->numPorts;
+            json::Value vlansArr = json::Value::makeArray();
+            for (const auto& v : meta->vlans) {
+                json::Value vlanEntry = json::Value::makeObject();
+                vlanEntry["port"] = v.port;
+                vlanEntry["mode"] = v.mode;
+                if (v.mode == "access") vlanEntry["vlan_id"] = v.vlanId;
+                vlansArr.push(std::move(vlanEntry));
+            }
+            entry["vlans"] = std::move(vlansArr);
+        }
+        switchesArr.push(std::move(entry));
+    }
+    root["switches"] = std::move(switchesArr);
+
+    json::Value routersArr = json::Value::makeArray();
+    for (Node* r : routers()) {
+        const auto* meta = routerMeta(r->name());
+        json::Value entry = json::Value::makeObject();
+        entry["name"] = r->name();
+        if (meta) {
+            json::Value ifsArr = json::Value::makeArray();
+            for (const auto& cfg : meta->interfaces) {
+                json::Value ifEntry = json::Value::makeObject();
+                ifEntry["port"] = cfg.port;
+                ifEntry["ip_address"] = cfg.ipAddress;
+                ifsArr.push(std::move(ifEntry));
+            }
+            entry["interfaces"] = std::move(ifsArr);
+
+            json::Value routesArr = json::Value::makeArray();
+            for (const auto& rt : meta->routingTable) {
+                json::Value rEntry = json::Value::makeObject();
+                rEntry["destination"] = rt.destination;
+                rEntry["next_hop"] = rt.nextHop;
+                rEntry["interface"] = rt.interfacePort;
+                routesArr.push(std::move(rEntry));
+            }
+            entry["routing_table"] = std::move(routesArr);
+        }
+        routersArr.push(std::move(entry));
+    }
+    root["routers"] = std::move(routersArr);
+
+    json::Value linksArr = json::Value::makeArray();
+    for (const auto& l : links_) {
+        Interface* a = l->interfaceA();
+        Interface* b = l->interfaceB();
+        if (!a || !b) continue;
+        json::Value entry = json::Value::makeObject();
+        json::Value endpoints = json::Value::makeArray();
+        endpoints.push(formatEndpoint(a));
+        endpoints.push(formatEndpoint(b));
+        entry["endpoints"] = std::move(endpoints);
+        entry["delay"] = l->delayMs();
+        linksArr.push(std::move(entry));
+    }
+    root["links"] = std::move(linksArr);
+
+    root.saveFile(filename, 2);
+}
+
+void Topology::load(const std::string& filename) {
+    json::Value root = json::Value::loadFile(filename);
+    if (!root.isObject()) {
+        throw std::runtime_error("Topology JSON root must be an object");
+    }
+
+    clear();
+
+    if (root.contains("hosts")) {
+        for (const auto& h : root.at("hosts").asArray()) {
+            std::string name = h.at("name").asString();
+            std::string ip = h.contains("ip_address") ? h.at("ip_address").asString() : "";
+            std::string gw = h.contains("default_gateway") ? h.at("default_gateway").asString() : "";
+            createHost(name, std::move(ip), std::move(gw));
+        }
+    }
+
+    if (root.contains("switches")) {
+        for (const auto& s : root.at("switches").asArray()) {
+            std::string name = s.at("name").asString();
+            int numPorts = s.contains("num_ports") ? s.at("num_ports").asInt() : 24;
+            std::vector<VlanConfig> vlans;
+            if (s.contains("vlans")) {
+                for (const auto& v : s.at("vlans").asArray()) {
+                    VlanConfig cfg;
+                    cfg.port = v.at("port").asInt();
+                    cfg.mode = v.at("mode").asString();
+                    cfg.vlanId = v.contains("vlan_id") ? v.at("vlan_id").asInt() : 0;
+                    vlans.push_back(std::move(cfg));
+                }
+            }
+            createSwitch(name, numPorts, std::move(vlans));
+        }
+    }
+
+    if (root.contains("routers")) {
+        for (const auto& r : root.at("routers").asArray()) {
+            std::string name = r.at("name").asString();
+            std::vector<RouterInterfaceConfig> ifs;
+            if (r.contains("interfaces")) {
+                for (const auto& i : r.at("interfaces").asArray()) {
+                    RouterInterfaceConfig cfg;
+                    cfg.port = i.at("port").asInt();
+                    cfg.ipAddress = i.at("ip_address").asString();
+                    ifs.push_back(std::move(cfg));
+                }
+            }
+            std::vector<RouteEntry> routes;
+            if (r.contains("routing_table")) {
+                for (const auto& rt : r.at("routing_table").asArray()) {
+                    RouteEntry e;
+                    e.destination = rt.at("destination").asString();
+                    e.nextHop = rt.at("next_hop").asString();
+                    e.interfacePort = rt.at("interface").asInt();
+                    routes.push_back(std::move(e));
+                }
+            }
+            createRouter(name, std::move(ifs), std::move(routes));
+        }
+    }
+
+    if (root.contains("links")) {
+        for (const auto& l : root.at("links").asArray()) {
+            const auto& endpoints = l.at("endpoints").asArray();
+            if (endpoints.size() != 2) {
+                throw std::runtime_error("Each link entry must contain exactly 2 endpoints");
+            }
+            int delay = l.contains("delay") ? l.at("delay").asInt() : 0;
+            link(endpoints[0].asString(), endpoints[1].asString(), delay);
+        }
+    }
+}
+
+} // namespace magi
