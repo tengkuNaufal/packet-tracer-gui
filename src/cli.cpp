@@ -33,6 +33,23 @@ const char* nodeTypeName(NodeType t) {
     return "unknown";
 }
 
+int parseIntegerArgument(const std::string& value, const std::string& argumentName) {
+    std::size_t consumed = 0;
+    try {
+        int parsed = std::stoi(value, &consumed);
+        if (consumed != value.size()) {
+            throw std::invalid_argument("trailing characters");
+        }
+        return parsed;
+    } catch (const std::invalid_argument&) {
+        throw std::runtime_error("Invalid " + argumentName + ": '" + value +
+                                 "' is not a valid integer");
+    } catch (const std::out_of_range&) {
+        throw std::runtime_error("Invalid " + argumentName + ": '" + value +
+                                 "' is outside the supported integer range");
+    }
+}
+
 } // namespace
 
 CLI::CLI() : topology_(std::make_unique<Topology>()) {}
@@ -132,7 +149,12 @@ void CLI::cmdCreate(const Tokens& tokens) {
         topology_->createHost(name);
         std::cout << "Created host " << name << "\n";
     } else if (kind == "switch") {
-        int numPorts = (tokens.size() >= 4) ? std::stoi(tokens[3]) : 24;
+        int numPorts = (tokens.size() >= 4)
+            ? parseIntegerArgument(tokens[3], "num_ports")
+            : 24;
+        if (numPorts <= 0) {
+            throw std::runtime_error("Invalid num_ports: must be a positive integer");
+        }
         topology_->createSwitch(name, numPorts);
         std::cout << "Created switch " << name << " (" << numPorts << " ports)\n";
     } else if (kind == "router") {
@@ -149,7 +171,12 @@ void CLI::cmdLink(const Tokens& tokens) {
         std::cout << "Usage: link <device1[:port]> <device2[:port]> [delay_ms]\n";
         return;
     }
-    int delay = (tokens.size() >= 4) ? std::stoi(tokens[3]) : 0;
+    int delay = (tokens.size() >= 4)
+        ? parseIntegerArgument(tokens[3], "delay_ms")
+        : 0;
+    if (delay < 0) {
+        throw std::runtime_error("Invalid delay_ms: must be zero or a positive integer");
+    }
     Link* link = topology_->link(tokens[1], tokens[2], delay);
     Interface* a = link->interfaceA();
     Interface* b = link->interfaceB();
