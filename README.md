@@ -1,48 +1,91 @@
 # MAGI System: OSI Layer Network Simulator
 
-***(Silahkan merombak file README.md ini sepuasnya kalian)***
+Simulator jaringan berbasis CLI untuk tugas besar IF2230 Jaringan Komputer.
+Dibangun dari nol menggunakan **C++17** tanpa API jaringan bawaan OS.
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/TomaszRewak/MAGI/master/examples/example_1.gif" width=800/>
-</p>
+> Release ini mencakup **Milestone 0: Fondasi Simulasi (Packet & Link Core)**.
 
-**STATUS: DARURAT LEVEL 1 (SITUASI MERAH)**
+## Prerequisites
 
-**LOKASI: Markas Besar NERV, Tokyo-3 (Geofront)**
+- C++ compiler dengan dukungan C++17 (e.g., `g++`)
+- `make`
+- Unix-like environment (`find`, `mkdir`, `rm`) — di Windows gunakan WSL, Git Bash, atau MSYS2
 
-Malaikat ke-11, Ireul, telah menginfeksi dan menghancurkan seluruh protokol komunikasi standar NERV. Komandan Ikari telah memberikan mandat mutlak: kru teknis elit Divisi Jaringan harus membangun kembali seluruh sistem komunikasi MAGI dari titik nol. Kehancuran Tokyo-3 menanti jika ada satu *bit* saja yang salah dalam implementasi ini.
+## Cara Menjalankan
 
-## Prerequisites & Setup
+```bash
+make run       # Build lalu jalankan simulator
+make all       # Build saja
+make clean     # Hapus hasil build
+make rebuild   # Build ulang dari awal
+```
 
-* **Bahasa Pemrograman:** [Isi dengan bahasa pilihan kelompok Anda, e.g., Python, C++, Go].
-* Pilihan bahasa pemrograman memengaruhi *Language Multiplier* pada penilaian akhir.
-* Penggunaan *Large Language Models* (LLM) diizinkan sebagai asisten belajar, namun setiap baris kode wajib dipahami seutuhnya.
-* Gagal menjelaskan alur eksekusi saat demonstrasi akan dianggap sebagai plagiarisme.
-* **DILARANG** menggunakan API jaringan bawaan sistem operasi atau *library* simulasi jaringan pihak ketiga.
+Program akan masuk ke prompt interaktif:
 
-## Cara Menjalankan Program
+```
+Magi>
+```
 
-* [Jelaskan langkah-langkah instalasi *dependencies* jika ada kelompok Anda menggunakan *library* eksternal khusus untuk antarmuka/visualisasi]
-* Simulator diwajibkan menyediakan sebuah `Makefile` atau skrip `run.sh` di *root repository*.
-* Asisten hanya akan mengeksekusi perintah `make run` atau `./run.sh` untuk memulai CLI Simulator.
-* Program tidak boleh berhenti secara otomatis, melainkan harus masuk ke mode *interactive prompt* (contoh: `Magi>`) untuk memuat konfigurasi JSON dan menerima instruksi jaringan.
+## Command yang Tersedia (Milestone 0)
 
-## Daftar Periksa Pencapaian (Milestones)
+```
+help
+create <host|switch|router> <name> [num_ports]
+link <device1[:port]> <device2[:port]> [delay_ms]
+unlink <device1[:port]> <device2[:port]>
+topology
+save [filename]
+load [filename]
+exit / quit
+```
 
-Centang (*checklist*) kotak di bawah ini sesuai dengan *layer* yang telah kelompok kalian selesaikan:
+`save` dan `load` menggunakan `topology.json` di root sebagai file default jika nama file tidak diberikan.
 
-* [ ] **Milestone 0: Fondasi Simulasi** - Pembuatan kelas fisik (*Interface*, *Link*), struktur dasar *Packet* yang mendukung konversi ke *byte* mentah, dan memuat topologi JSON.
-* [ ] **Milestone 1: Data Link Layer (L2)** - Implementasi *Ethernet Frame*, logika *Switching* (*VLAN-aware*), dan antrean IP Packet menggunakan *ARP Cache*.
-* [ ] **Milestone 2: Network Layer (L3)** - Implementasi resolusi *Longest Prefix Match Routing*, *Inter-VLAN Routing*, modifikasi parameter TTL, kalkulasi *Checksum* IPv4, dan pengiriman *ICMP Error Messages*.
-* [ ] **Milestone 3: Transport Layer (L4)** - Penyusunan *State Machine* TCP (*3-Way Handshake*, *Receive Buffers*, *4-Way Teardown*), protokol UDP, dan kalkulasi *Pseudo-Header*.
-* [ ] **Milestone 4: Application Layer (L7)** - Pembuatan *Wrapper API* `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
-* [ ] **Milestone 5: Fitur Bonus** - [Sebutkan fitur lanjutan yang kelompok Anda targetkan, misal: *Topology Visualizer*, *IP Fragmentation*, *ACL*, *NAT/PAT*, *RIPv2*, atau *Asynchronous Engine*].
+Command pengujian jaringan (`ping`, `traceroute`, `tcp_connect`, dll.) sudah dikenali CLI namun belum diimplementasikan — akan aktif pada milestone berikutnya.
+
+## Struktur Repository
+
+```
+.
+├── Makefile
+├── README.md
+├── topology.json
+├── include/
+│   ├── cli.hpp
+│   ├── core/
+│   │   ├── interface.hpp
+│   │   ├── link.hpp
+│   │   ├── node.hpp
+│   │   ├── packet.hpp
+│   │   └── topology.hpp
+│   └── lib/
+│       └── json.hpp
+└── src/
+    ├── cli.cpp
+    ├── main.cpp
+    └── core/
+        ├── interface.cpp
+        ├── link.cpp
+        ├── node.cpp
+        ├── packet.cpp
+        └── topology.cpp
+```
+
+## Status Milestone
+
+- [x] **Milestone 0** — `Packet`, `Node`, `Interface`, `Link`, `Topology`, CLI dasar, load/save JSON
+- [ ] **Milestone 1** — Ethernet frame, ARP, Switch, VLAN-aware forwarding
+- [ ] **Milestone 2** — IPv4, ICMP, routing table, longest prefix match, TTL, checksum
+- [ ] **Milestone 3** — TCP state machine, UDP, receive buffer, teardown
+- [ ] **Milestone 4** — MagiSocket, DHCP, DNS, HTTP
+- [ ] **Milestone 5** — Bonus (Visualizer, NAT, ACL, RIPv2, Concurrent Engine)
 
 ## Pembagian Tugas
 
-[Deskripsikan dengan jelas anggota kelompok dan *milestone* yang mereka kerjakan, ini wajib diisi sesuai instruksi pengumpulan repositori.]
+| Anggota | NIM | Bagian |
+|---------|-----|--------|
+| Tengku Naufal Saqib | 13524012 | CLI dan Integrasi |
+| Yusuf Faishal Listyardi | 13524014 | Interface dan Link |
+| A. Fawwaz Azam Wicaksono | 13524070 | Node |
+| Fayyaz Akmal Lauda | 13524076 | Packet |
 
-* **Anggota 1 (NIM):** [Bagian yang dikerjakan]
-* **Anggota 2 (NIM):** [Bagian yang dikerjakan]
-* **Anggota 3 (NIM):** [Bagian yang dikerjakan]
-* **Anggota 4/5 (NIM):** [Bagian yang dikerjakan]
