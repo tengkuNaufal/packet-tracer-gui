@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -58,7 +59,21 @@ public:
 
     bool asBool() const { ensure(Type::Bool); return bool_; }
     double asNumber() const { ensure(Type::Number); return number_; }
-    int asInt() const { ensure(Type::Number); return static_cast<int>(number_); }
+    int asInt() const {
+        ensure(Type::Number);
+        if (!std::isfinite(number_)) {
+            throw std::runtime_error("JSON number is not finite");
+        }
+        if (number_ != std::floor(number_)) {
+            throw std::runtime_error("JSON number is not an integer");
+        }
+        constexpr double kMin = static_cast<double>(std::numeric_limits<int>::min());
+        constexpr double kMax = static_cast<double>(std::numeric_limits<int>::max());
+        if (number_ < kMin || number_ > kMax) {
+            throw std::runtime_error("JSON integer out of int range");
+        }
+        return static_cast<int>(number_);
+    }
     const std::string& asString() const { ensure(Type::String); return string_; }
     const Array& asArray() const { ensure(Type::Array); return array_; }
     Array& asArray() { ensure(Type::Array); return array_; }
@@ -283,20 +298,57 @@ private:
     Value parseNumber() {
         skipWs();
         std::size_t start = pos_;
-        if (pos_ < text_.size() && (text_[pos_] == '-' || text_[pos_] == '+')) ++pos_;
-        bool any = false;
-        while (pos_ < text_.size()) {
-            char c = text_[pos_];
-            if (std::isdigit(static_cast<unsigned char>(c)) || c == '.' ||
-                c == 'e' || c == 'E' || c == '+' || c == '-') {
+
+        if (pos_ < text_.size() && text_[pos_] == '-') ++pos_;
+
+        if (pos_ >= text_.size()) {
+            throw std::runtime_error("Invalid number literal");
+        }
+        if (text_[pos_] == '0') {
+            ++pos_;
+        } else if (text_[pos_] >= '1' && text_[pos_] <= '9') {
+            while (pos_ < text_.size() &&
+                   std::isdigit(static_cast<unsigned char>(text_[pos_]))) {
                 ++pos_;
-                any = true;
-            } else {
-                break;
+            }
+        } else {
+            throw std::runtime_error("Invalid number literal: missing digits");
+        }
+
+        if (pos_ < text_.size() && text_[pos_] == '.') {
+            ++pos_;
+            if (pos_ >= text_.size() ||
+                !std::isdigit(static_cast<unsigned char>(text_[pos_]))) {
+                throw std::runtime_error("Invalid number literal: missing fraction digits");
+            }
+            while (pos_ < text_.size() &&
+                   std::isdigit(static_cast<unsigned char>(text_[pos_]))) {
+                ++pos_;
             }
         }
-        if (!any) throw std::runtime_error("Expected number in JSON");
-        return Value(std::stod(text_.substr(start, pos_ - start)));
+
+        if (pos_ < text_.size() && (text_[pos_] == 'e' || text_[pos_] == 'E')) {
+            ++pos_;
+            if (pos_ < text_.size() && (text_[pos_] == '+' || text_[pos_] == '-')) {
+                ++pos_;
+            }
+            if (pos_ >= text_.size() ||
+                !std::isdigit(static_cast<unsigned char>(text_[pos_]))) {
+                throw std::runtime_error("Invalid number literal: missing exponent digits");
+            }
+            while (pos_ < text_.size() &&
+                   std::isdigit(static_cast<unsigned char>(text_[pos_]))) {
+                ++pos_;
+            }
+        }
+
+        std::string token = text_.substr(start, pos_ - start);
+        std::size_t consumed = 0;
+        double value = std::stod(token, &consumed);
+        if (consumed != token.size()) {
+            throw std::runtime_error("Invalid number literal: " + token);
+        }
+        return Value(value);
     }
 };
 

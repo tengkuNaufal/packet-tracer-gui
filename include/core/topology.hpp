@@ -6,6 +6,10 @@
 #include <string>
 #include <vector>
 
+namespace magi {
+namespace json { class Value; }
+}
+
 #include "core/link.hpp"
 #include "core/node.hpp"
 
@@ -94,6 +98,8 @@ public:
     void load(const std::string& filename);
 
 private:
+    void applyJson(const json::Value& root);
+
     std::map<std::string, std::shared_ptr<Node>> nodes_;
     std::map<std::string, HostMetadata> hostMeta_;
     std::map<std::string, SwitchMetadata> switchMeta_;

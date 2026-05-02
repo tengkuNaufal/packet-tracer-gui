@@ -4,7 +4,9 @@
 #include "lib/json.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -27,8 +29,27 @@ EndpointSpec parseEndpointSpec(const std::string& spec) {
     if (name.empty() || portStr.empty()) {
         throw std::runtime_error("Invalid endpoint specification: " + spec);
     }
-    int port = std::stoi(portStr);
+    std::size_t consumed = 0;
+    int port = 0;
+    try {
+        port = std::stoi(portStr, &consumed);
+    } catch (const std::exception&) {
+        throw std::runtime_error("Invalid port number in endpoint: " + spec);
+    }
+    if (consumed != portStr.size() || port <= 0) {
+        throw std::runtime_error("Invalid port number in endpoint: " + spec);
+    }
     return EndpointSpec{std::move(name), port};
+}
+
+void validateNodeName(const std::string& name) {
+    if (name.empty()) {
+        throw std::runtime_error("Node name cannot be empty");
+    }
+    if (name.find_first_of(": \t\r\n") != std::string::npos) {
+        throw std::runtime_error(
+            "Node name cannot contain ':' or whitespace: " + name);
+    }
 }
 
 int defaultPortFor(const Node* node) {
@@ -44,15 +65,6 @@ std::string formatEndpoint(const Interface* iface) {
     return iface->node()->name() + ":" + std::to_string(iface->portNumber());
 }
 
-const char* nodeTypeLabel(NodeType type) {
-    switch (type) {
-        case NodeType::Host: return "host";
-        case NodeType::Switch: return "switch";
-        case NodeType::Router: return "router";
-    }
-    return "unknown";
-}
-
 } // namespace
 
 Topology::Topology() = default;
@@ -63,6 +75,7 @@ Topology::~Topology() {
 Node* Topology::createHost(const std::string& name,
                            std::string ipAddress,
                            std::string defaultGateway) {
+    validateNodeName(name);
     if (nodes_.count(name)) {
         throw std::runtime_error("Node already exists: " + name);
     }
@@ -77,13 +90,23 @@ Node* Topology::createHost(const std::string& name,
 Node* Topology::createSwitch(const std::string& name,
                              int numPorts,
                              std::vector<VlanConfig> vlans) {
+    validateNodeName(name);
     if (nodes_.count(name)) {
         throw std::runtime_error("Node already exists: " + name);
     }
     if (numPorts <= 0) {
         throw std::invalid_argument("Switch must have at least one port");
     }
+    for (const auto& v : vlans) {
+        if (v.port < 1 || v.port > numPorts) {
+            throw std::runtime_error("Switch " + name + " VLAN config references "
+                                     "out-of-range port " + std::to_string(v.port));
+        }
+    }
     auto node = std::make_shared<Node>(name, NodeType::Switch);
+    for (int p = 1; p <= numPorts; ++p) {
+        node->addInterface(p);
+    }
     Node* raw = node.get();
     nodes_.emplace(name, std::move(node));
     switchMeta_[name] = SwitchMetadata{numPorts, std::move(vlans)};
@@ -93,8 +116,21 @@ Node* Topology::createSwitch(const std::string& name,
 Node* Topology::createRouter(const std::string& name,
                              std::vector<RouterInterfaceConfig> interfaces,
                              std::vector<RouteEntry> routingTable) {
+    validateNodeName(name);
     if (nodes_.count(name)) {
         throw std::runtime_error("Node already exists: " + name);
+    }
+    std::set<int> seenPorts;
+    for (const auto& cfg : interfaces) {
+        if (cfg.port <= 0) {
+            throw std::runtime_error("Router " + name +
+                                     " interface port must be positive");
+        }
+        if (!seenPorts.insert(cfg.port).second) {
+            throw std::runtime_error("Router " + name +
+                                     " has duplicate interface on port " +
+                                     std::to_string(cfg.port));
+        }
     }
     auto node = std::make_shared<Node>(name, NodeType::Router);
     for (const auto& cfg : interfaces) {
@@ -148,10 +184,26 @@ Link* Topology::link(const std::string& deviceA, int portA,
         throw std::runtime_error("Cannot link an interface to itself");
     }
 
-    Interface* ifaceA = a->getInterface(portA);
-    if (!ifaceA) ifaceA = a->addInterface(portA);
-    Interface* ifaceB = b->getInterface(portB);
-    if (!ifaceB) ifaceB = b->addInterface(portB);
+    auto resolveInterface = [this](Node* node, int port) -> Interface* {
+        if (node->type() == NodeType::Host && port != 1) {
+            throw std::runtime_error(node->name() +
+                ": host interfaces are limited to port 1");
+        }
+        if (node->type() == NodeType::Switch) {
+            const auto* meta = switchMeta(node->name());
+            if (meta && (port < 1 || port > meta->numPorts)) {
+                throw std::runtime_error(node->name() + ": port " +
+                    std::to_string(port) + " is out of range (1.." +
+                    std::to_string(meta->numPorts) + ")");
+            }
+        }
+        Interface* iface = node->getInterface(port);
+        if (!iface) iface = node->addInterface(port);
+        return iface;
+    };
+
+    Interface* ifaceA = resolveInterface(a, portA);
+    Interface* ifaceB = resolveInterface(b, portB);
 
     if (ifaceA->isConnected()) {
         throw std::runtime_error(deviceA + ":" + std::to_string(portA) + " is already connected");
@@ -335,8 +387,6 @@ void Topology::print(std::ostream& out) const {
             << " <-> " << formatEndpoint(b)
             << "  delay=" << l->delayMs() << "ms\n";
     }
-
-    (void)nodeTypeLabel;
 }
 
 void Topology::save(const std::string& filename) const {
@@ -423,14 +473,7 @@ void Topology::save(const std::string& filename) const {
     root.saveFile(filename, 2);
 }
 
-void Topology::load(const std::string& filename) {
-    json::Value root = json::Value::loadFile(filename);
-    if (!root.isObject()) {
-        throw std::runtime_error("Topology JSON root must be an object");
-    }
-
-    clear();
-
+void Topology::applyJson(const json::Value& root) {
     if (root.contains("hosts")) {
         for (const auto& h : root.at("hosts").asArray()) {
             std::string name = h.at("name").asString();
@@ -494,6 +537,23 @@ void Topology::load(const std::string& filename) {
             link(endpoints[0].asString(), endpoints[1].asString(), delay);
         }
     }
+}
+
+void Topology::load(const std::string& filename) {
+    json::Value root = json::Value::loadFile(filename);
+    if (!root.isObject()) {
+        throw std::runtime_error("Topology JSON root must be an object");
+    }
+
+    Topology staging;
+    staging.applyJson(root);
+
+    clear();
+    nodes_     = std::move(staging.nodes_);
+    hostMeta_  = std::move(staging.hostMeta_);
+    switchMeta_ = std::move(staging.switchMeta_);
+    routerMeta_ = std::move(staging.routerMeta_);
+    links_     = std::move(staging.links_);
 }
 
 } // namespace magi
