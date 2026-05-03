@@ -91,6 +91,19 @@ const std::string& Host::defaultGateway() const {
     return defaultGateway_;
 }
 
+void Host::setIpAddress(std::string ipAddress) {
+    ipAddress_ = std::move(ipAddress);
+}
+
+void Host::setDefaultGateway(std::string defaultGateway) {
+    defaultGateway_ = std::move(defaultGateway);
+}
+
+void Host::clearArpCache() {
+    arpCache_.clear();
+    arpQueue_.clear();
+}
+
 std::string Host::getIP() const {
     return stripCidr(ipAddress_);
 }
@@ -192,7 +205,12 @@ void Host::flushQueue(const std::string& targetIp) {
         return;
     }
 
+    std::cout << "[" << name() << "] Lepas " << found->second.size()
+              << " paket dari antrean untuk " << nextHopIp << "\n";
+
     for (const ByteBuffer& packet : found->second) {
+        std::cout << "[" << name() << "] Kirim Ethernet Frame unicast ke "
+                  << dstMac << "\n";
         sendEthernetFrame(dstMac, kEtherTypeIPv4, packet);
     }
 
@@ -207,8 +225,9 @@ void Host::sendArpRequest(const std::string& targetIp) {
                      "00:00:00:00:00:00",
                      cleanTargetIp);
 
+    std::cout << "[" << name() << "] Broadcast ARP Request: Who has "
+              << cleanTargetIp << "? Tell " << getIP() << " (" << getMAC() << ")\n";
     sendEthernetFrame(kBroadcastMac, kEtherTypeARP, packet.toBytes());
-    std::cout << "[" << name() << "] ARP request for " << cleanTargetIp << "\n";
 }
 
 void Host::sendLayer3Packet(const std::string& targetIp, const ByteBuffer& l3Bytes) {
@@ -216,11 +235,18 @@ void Host::sendLayer3Packet(const std::string& targetIp, const ByteBuffer& l3Byt
     std::string dstMac = lookupArp(nextHopIp);
 
     if (dstMac.empty()) {
+        std::cout << "[" << name() << "] ARP cache miss untuk " << nextHopIp << "\n";
+        std::cout << "[" << name() << "] Queue IP packet untuk " << nextHopIp
+                  << " (" << l3Bytes.size() << " byte)\n";
         queuePacket(nextHopIp, l3Bytes);
         sendArpRequest(nextHopIp);
         return;
     }
 
+    std::cout << "[" << name() << "] ARP cache hit: " << nextHopIp
+              << " -> " << dstMac << "\n";
+    std::cout << "[" << name() << "] Kirim Ethernet Frame unicast ke "
+              << dstMac << "\n";
     sendEthernetFrame(dstMac, kEtherTypeIPv4, l3Bytes);
 }
 
@@ -260,8 +286,9 @@ void Host::handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes)
     }
 
     if (frame.etherType == kEtherTypeIPv4) {
-        std::cout << "[" << name()
-                  << "] IPv4 payload received; Layer 3 handler is not implemented yet\n";
+        std::cout << "[" << name() << "] Terima IPv4 frame dari "
+                  << frame.srcMac << " (" << frame.payload.size()
+                  << " byte payload). Layer 3 handler hadir di Milestone 2.\n";
         return;
     }
 
@@ -279,6 +306,17 @@ void Host::handleARP(const ByteBuffer& payload) {
         return;
     }
 
+    if (packet.isRequest()) {
+        std::cout << "[" << name() << "] Receive ARP Request dari "
+                  << packet.senderIp << " (" << packet.senderMac << ")"
+                  << " untuk " << packet.targetIp << "\n";
+    } else if (packet.isReply()) {
+        std::cout << "[" << name() << "] Receive ARP Reply dari "
+                  << packet.senderIp << " (" << packet.senderMac << ")\n";
+    }
+
+    std::cout << "[" << name() << "] Save ARP entry: "
+              << packet.senderIp << " -> " << packet.senderMac << "\n";
     updateArpCache(packet.senderIp, packet.senderMac);
     flushQueue(packet.senderIp);
 
@@ -289,15 +327,10 @@ void Host::handleARP(const ByteBuffer& payload) {
                         packet.senderMac,
                         packet.senderIp);
 
+        std::cout << "[" << name() << "] Kirim ARP Reply ke "
+                  << packet.senderIp << " (" << packet.senderMac << ")\n";
         sendEthernetFrame(packet.senderMac, kEtherTypeARP, reply.toBytes());
-        std::cout << "[" << name() << "] ARP reply sent to "
-                  << packet.senderIp << "\n";
         return;
-    }
-
-    if (packet.isReply()) {
-        std::cout << "[" << name() << "] ARP reply learned "
-                  << packet.senderIp << " -> " << packet.senderMac << "\n";
     }
 }
 

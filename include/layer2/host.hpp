@@ -24,6 +24,10 @@ public:
     const std::string& ipAddress() const;
     const std::string& defaultGateway() const;
 
+    void setIpAddress(std::string ipAddress);
+    void setDefaultGateway(std::string defaultGateway);
+    void clearArpCache();
+
     std::string getIP() const;
     int getPrefixLen() const;
     bool isSameSubnet(const std::string& targetIp) const;
