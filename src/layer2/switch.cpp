@@ -1,6 +1,7 @@
 #include "layer2/switch.hpp"
 
 #include "core/interface.hpp"
+#include "core/link.hpp"
 #include "layer2/ethernet.hpp"
 
 #include <algorithm>
@@ -181,6 +182,62 @@ void Switch::printMacTable(std::ostream& out) const {
     }
 }
 
+void Switch::clearMacTable() {
+    macTable_.clear();
+}
+
+void Switch::printVlanConfig(std::ostream& out) const {
+    out << "[" << name() << "] VLAN configuration\n";
+    out << "  " << std::left
+        << std::setw(8)  << "PORT"
+        << std::setw(10) << "MODE"
+        << std::setw(8)  << "VLAN"
+        << "STATUS\n";
+
+    for (int port = 1; port <= numPorts_; ++port) {
+        SwitchPortConfig cfg = portConfig(port);
+        Interface* iface = getInterface(port);
+        std::string status = (iface && iface->isConnected()) ? "up" : "down";
+        std::string mode = (cfg.mode == SwitchPortMode::Trunk) ? "trunk" : "access";
+        std::string vlan = (cfg.mode == SwitchPortMode::Trunk) ? "all" : std::to_string(cfg.vlanId);
+
+        out << "  " << std::left
+            << std::setw(8)  << port
+            << std::setw(10) << mode
+            << std::setw(8)  << vlan
+            << status << '\n';
+    }
+}
+
+void Switch::printInterfaces(std::ostream& out) const {
+    out << "[" << name() << "] Interfaces\n";
+    out << "  " << std::left
+        << std::setw(8)  << "PORT"
+        << std::setw(20) << "MAC"
+        << std::setw(10) << "STATUS"
+        << "PEER\n";
+
+    for (int port = 1; port <= numPorts_; ++port) {
+        Interface* iface = getInterface(port);
+        if (!iface) continue;
+
+        std::string status = iface->isConnected() ? "up" : "down";
+        std::string peer = "-";
+        if (iface->isConnected() && iface->link()) {
+            Interface* other = iface->link()->oppositeOf(iface);
+            if (other && other->node()) {
+                peer = other->node()->name() + ":" + std::to_string(other->portNumber());
+            }
+        }
+
+        out << "  " << std::left
+            << std::setw(8)  << port
+            << std::setw(20) << iface->macAddress()
+            << std::setw(10) << status
+            << peer << '\n';
+    }
+}
+
 void Switch::handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) {
     if (sourceInterface == nullptr) {
         std::cout << "[" << name() << "] Drop frame: source interface null\n";
@@ -232,7 +289,22 @@ void Switch::handleReceive(Interface* sourceInterface, const ByteBuffer& rawByte
         }
     }
 
-    learnMac(frame.srcMac, ingressPort, vlanId);
+    {
+        std::string normalizedSrc = normalizeMac(frame.srcMac);
+        MacTableEntry previous;
+        bool wasKnown = lookupMac(normalizedSrc, vlanId, previous);
+        if (!wasKnown) {
+            std::cout << "[" << name() << "] Learn MAC " << normalizedSrc
+                      << " pada port " << ingressPort
+                      << " (VLAN " << vlanId << ")\n";
+        } else if (previous.port != ingressPort) {
+            std::cout << "[" << name() << "] Update MAC " << normalizedSrc
+                      << " dari port " << previous.port
+                      << " ke port " << ingressPort
+                      << " (VLAN " << vlanId << ")\n";
+        }
+        learnMac(frame.srcMac, ingressPort, vlanId);
+    }
 
     auto canEgress = [&](int port) {
         if (port == ingressPort) return false;
@@ -285,27 +357,26 @@ void Switch::handleReceive(Interface* sourceInterface, const ByteBuffer& rawByte
             return;
         }
 
+        std::cout << "[" << name() << "] Forward unicast VLAN "
+                  << vlanId << " dari port " << ingressPort
+                  << " ke port " << destination.port
+                  << " (dest " << normalizeMac(frame.destMac) << ")\n";
         sendToPort(destination.port);
-
-        std::cout << "[" << name() << "] Forwarding frame VLAN "
-                  << vlanId << " from port " << ingressPort
-                  << " to port " << destination.port << "\n";
         return;
     }
 
-    std::vector<int> floodedPorts;
-
+    std::vector<int> targetPorts;
     for (int port = 1; port <= numPorts_; ++port) {
-        if (!canEgress(port)) continue;
-
-        if (sendToPort(port)) {
-            floodedPorts.push_back(port);
-        }
+        if (canEgress(port)) targetPorts.push_back(port);
     }
 
-    std::cout << "[" << name() << "] Flooding frame VLAN "
-              << vlanId << " from port " << ingressPort
-              << " to port(s) " << portListToString(floodedPorts) << "\n";
+    std::cout << "[" << name() << "] Flood frame VLAN " << vlanId
+              << " dari port " << ingressPort
+              << " ke port(s) " << portListToString(targetPorts) << "\n";
+
+    for (int port : targetPorts) {
+        sendToPort(port);
+    }
 }
 
 } // namespace magi

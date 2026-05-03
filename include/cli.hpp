@@ -7,6 +7,9 @@
 namespace magi {
 
 class Topology;
+class Node;
+class Host;
+class Switch;
 
 class CLI {
 public:
@@ -25,14 +28,23 @@ private:
     bool handleCommand(const std::string& line);
     bool dispatch(const Tokens& tokens);
 
-    void cmdHelp();
+    void cmdHelp(const Tokens& tokens);
     void cmdCreate(const Tokens& tokens);
     void cmdLink(const Tokens& tokens);
     void cmdUnlink(const Tokens& tokens);
     void cmdTopology(const Tokens& tokens);
     void cmdSave(const Tokens& tokens);
     void cmdLoad(const Tokens& tokens);
+    void cmdShow(const Tokens& tokens);
+    void cmdClear();
+    void cmdVersion();
+
     void cmdDeviceAction(const Tokens& tokens);
+    void cmdHostAction(Host* host, const Tokens& tokens);
+    void cmdSwitchAction(Switch* sw, const Tokens& tokens);
+    void cmdRouterAction(Node* router, const Tokens& tokens);
+
+    void printRouter(Node* router) const;
 
     std::unique_ptr<Topology> topology_;
 };

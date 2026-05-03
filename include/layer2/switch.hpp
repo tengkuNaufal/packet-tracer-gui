@@ -38,6 +38,9 @@ public:
     void learnMac(const std::string& macAddress, int port, int vlanId);
     bool lookupMac(const std::string& macAddress, int vlanId, MacTableEntry& entry) const;
     void printMacTable(std::ostream& out) const;
+    void clearMacTable();
+    void printVlanConfig(std::ostream& out) const;
+    void printInterfaces(std::ostream& out) const;
 
     void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) override;
 
