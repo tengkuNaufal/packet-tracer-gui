@@ -2,13 +2,28 @@
   "hosts": [
     {
       "name": "H1",
-      "ip_address": "192.168.1.10/24",
-      "default_gateway": "192.168.1.1"
+      "ip_address": "10.0.0.1/24",
+      "default_gateway": "10.0.0.254"
     },
     {
       "name": "H2",
-      "ip_address": "10.0.0.5/8",
-      "default_gateway": "10.0.0.1"
+      "ip_address": "10.0.0.2/24",
+      "default_gateway": "10.0.0.254"
+    },
+    {
+      "name": "H3",
+      "ip_address": "10.0.0.3/24",
+      "default_gateway": "10.0.0.254"
+    },
+    {
+      "name": "H4",
+      "ip_address": "10.0.0.4/24",
+      "default_gateway": "10.0.0.254"
+    },
+    {
+      "name": "H5",
+      "ip_address": "10.0.0.5/24",
+      "default_gateway": "10.0.0.254"
     }
   ],
   "switches": [
@@ -17,25 +32,28 @@
       "num_ports": 24,
       "vlans": [
         { "port": 1, "mode": "access", "vlan_id": 10 },
-        { "port": 24, "mode": "trunk" }
+        { "port": 2, "mode": "access", "vlan_id": 10 },
+        { "port": 3, "mode": "access", "vlan_id": 10 },
+        { "port": 4, "mode": "trunk" }
       ]
-    }
-  ],
-  "routers": [
+    },
     {
-      "name": "R1",
-      "interfaces": [
-        { "port": 1, "ip_address": "192.168.1.1/24" },
-        { "port": 2, "ip_address": "10.0.0.1/8" }
-      ],
-      "routing_table": [
-        { "destination": "0.0.0.0/0", "next_hop": "10.0.0.254", "interface": 2 }
+      "name": "SW2",
+      "num_ports": 24,
+      "vlans": [
+        { "port": 1, "mode": "trunk" },
+        { "port": 2, "mode": "access", "vlan_id": 10 },
+        { "port": 3, "mode": "access", "vlan_id": 10 }
       ]
     }
   ],
+  "routers": [],
   "links": [
-    { "endpoints": ["H1", "SW1:1"], "delay": 10 },
-    { "endpoints": ["H2", "R1:2"], "delay": 25 },
-    { "endpoints": ["SW1:24", "R1:1"], "delay": 5 }
+    { "endpoints": ["H1", "SW1:1"], "delay": 5 },
+    { "endpoints": ["H2", "SW1:2"], "delay": 10 },
+    { "endpoints": ["H3", "SW1:3"], "delay": 15 },
+    { "endpoints": ["SW1:4", "SW2:1"], "delay": 20 },
+    { "endpoints": ["H4", "SW2:2"], "delay": 10 },
+    { "endpoints": ["H5", "SW2:3"], "delay": 5 }
   ]
 }

@@ -1,6 +1,8 @@
 #include "core/topology.hpp"
 
 #include "core/interface.hpp"
+#include "layer2/host.hpp"
+#include "layer2/switch.hpp"
 #include "lib/json.hpp"
 
 #include <algorithm>
@@ -79,10 +81,9 @@ Node* Topology::createHost(const std::string& name,
     if (nodes_.count(name)) {
         throw std::runtime_error("Node already exists: " + name);
     }
-    auto node = std::make_shared<Node>(name, NodeType::Host);
-    node->addInterface(1);
-    Node* raw = node.get();
-    nodes_.emplace(name, std::move(node));
+    auto host = std::make_shared<Host>(name, ipAddress, defaultGateway);
+    Node* raw = host.get();
+    nodes_.emplace(name, std::move(host));
     hostMeta_[name] = HostMetadata{std::move(ipAddress), std::move(defaultGateway)};
     return raw;
 }
@@ -103,12 +104,16 @@ Node* Topology::createSwitch(const std::string& name,
                                      "out-of-range port " + std::to_string(v.port));
         }
     }
-    auto node = std::make_shared<Node>(name, NodeType::Switch);
-    for (int p = 1; p <= numPorts; ++p) {
-        node->addInterface(p);
+    auto sw = std::make_shared<Switch>(name, numPorts);
+    for (const auto& v : vlans) {
+        if (v.mode == "trunk") {
+            sw->setTrunkPort(v.port);
+        } else {
+            sw->setAccessPort(v.port, v.vlanId);
+        }
     }
-    Node* raw = node.get();
-    nodes_.emplace(name, std::move(node));
+    Node* raw = sw.get();
+    nodes_.emplace(name, std::move(sw));
     switchMeta_[name] = SwitchMetadata{numPorts, std::move(vlans)};
     return raw;
 }
@@ -320,6 +325,32 @@ const SwitchMetadata* Topology::switchMeta(const std::string& name) const {
 const RouterMetadata* Topology::routerMeta(const std::string& name) const {
     auto it = routerMeta_.find(name);
     return it != routerMeta_.end() ? &it->second : nullptr;
+}
+
+void Topology::updateHostMetadata(const std::string& name,
+                                  const std::string& ipAddress,
+                                  const std::string& defaultGateway) {
+    auto it = hostMeta_.find(name);
+    if (it == hostMeta_.end()) {
+        throw std::runtime_error("Unknown host: " + name);
+    }
+    it->second.ipAddress = ipAddress;
+    it->second.defaultGateway = defaultGateway;
+}
+
+void Topology::updateSwitchVlan(const std::string& name, const VlanConfig& cfg) {
+    auto it = switchMeta_.find(name);
+    if (it == switchMeta_.end()) {
+        throw std::runtime_error("Unknown switch: " + name);
+    }
+    auto& vlans = it->second.vlans;
+    for (auto& existing : vlans) {
+        if (existing.port == cfg.port) {
+            existing = cfg;
+            return;
+        }
+    }
+    vlans.push_back(cfg);
 }
 
 void Topology::print(std::ostream& out) const {
