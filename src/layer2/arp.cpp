@@ -16,22 +16,51 @@ ByteBuffer ARPPacket::toBytes() const {
     buf.reserve(28);
  
     auto pushMac = [&](const std::string& mac) {
-        std::string upper = mac;
-        std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c){ return std::toupper(c); });
-        std::istringstream ss(upper);
+        std::istringstream ss(mac);
         std::string token;
+        int count = 0;
+
         while (std::getline(ss, token, ':')) {
-            buf.push_back(static_cast<uint8_t>(std::stoul(token, nullptr, 16)));
+            if (token.size() != 2) {
+                throw std::invalid_argument("Invalid MAC address: " + mac);
+            }
+
+            std::size_t consumed = 0;
+            int value = std::stoi(token, &consumed, 16);
+            if (consumed != token.size() || value < 0 || value > 255) {
+                throw std::invalid_argument("Invalid MAC address: " + mac);
+            }
+
+            buf.push_back(static_cast<std::uint8_t>(value));
+            ++count;
+        }
+
+        if (count != 6) {
+            throw std::invalid_argument("Invalid MAC address: " + mac);
         }
     };
- 
+
     auto pushIp = [&](const std::string& ip) {
         std::istringstream ss(ip);
         std::string token;
+        int count = 0;
+
         while (std::getline(ss, token, '.')) {
-            buf.push_back(static_cast<uint8_t>(std::stoi(token)));
+            std::size_t consumed = 0;
+            int value = std::stoi(token, &consumed);
+            if (consumed != token.size() || value < 0 || value > 255) {
+                throw std::invalid_argument("Invalid IPv4 address: " + ip);
+            }
+
+            buf.push_back(static_cast<std::uint8_t>(value));
+            ++count;
+        }
+
+        if (count != 4) {
+            throw std::invalid_argument("Invalid IPv4 address: " + ip);
         }
     };
+
  
     pushUint16Be(buf, kARPHardwareTypeEthernet);        
     pushUint16Be(buf, kARPProtocolTypeIPv4);              
@@ -49,18 +78,40 @@ ByteBuffer ARPPacket::toBytes() const {
 }
 
 void ARPPacket::fromBytes(const ByteBuffer& raw) {
-    if (raw.size() < 28) {
-        throw std::invalid_argument("ARPPacket::fromBytes — butuh 28 byte, diterima " + std::to_string(raw.size()) + " byte.");
+    if (raw.size() != 28) {
+        throw std::invalid_argument(
+            "ARPPacket::fromBytes needs exactly 28 bytes, got " +
+            std::to_string(raw.size()));
     }
  
     size_t cur = 0;
  
-    cur += 4; 
-    cur += 2; 
+    std::uint16_t hardwareType = readUint16Be(raw, cur);
+    cur += 2;
+
+    std::uint16_t protocolType = readUint16Be(raw, cur);
+    cur += 2;
+
+    std::uint8_t hardwareLength = raw[cur++];
+    std::uint8_t protocolLength = raw[cur++];
  
-    uint16_t op = readUint16Be(raw, cur); cur += 2;
+    if (hardwareType != kARPHardwareTypeEthernet ||
+        protocolType != kARPProtocolTypeIPv4 ||
+        hardwareLength != 6 ||
+        protocolLength != 4) {
+        throw std::invalid_argument("Unsupported ARP packet format");
+    }
+
+    std::uint16_t op = readUint16Be(raw, cur);
+    cur += 2;
+
+    if (op != static_cast<std::uint16_t>(ARPOperation::Request) &&
+        op != static_cast<std::uint16_t>(ARPOperation::Reply)) {
+        throw std::invalid_argument("Unsupported ARP operation: " + std::to_string(op));
+    }
+
     operation = static_cast<ARPOperation>(op);
- 
+
     auto readMac = [&]() -> std::string {
         std::ostringstream oss;
         for (int i = 0; i < 6; ++i) {
@@ -72,15 +123,16 @@ void ARPPacket::fromBytes(const ByteBuffer& raw) {
         cur += 6;
         return oss.str();
     };
- 
+
     auto readIp = [&]() -> std::string {
-        std::string ip = std::to_string(raw[cur])     + "." +
+        std::string ip = std::to_string(raw[cur]) + "." +
                          std::to_string(raw[cur + 1]) + "." +
                          std::to_string(raw[cur + 2]) + "." +
                          std::to_string(raw[cur + 3]);
         cur += 4;
         return ip;
     };
+
  
     senderMac = readMac();
     senderIp  = readIp();

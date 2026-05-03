@@ -42,6 +42,7 @@ public:
     void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) override;
 
 private:
+    void validatePort(int port) const;
     std::string macTableKey(const std::string& macAddress, int vlanId) const;
 
     int numPorts_;
