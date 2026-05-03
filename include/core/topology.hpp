@@ -92,6 +92,11 @@ public:
     const SwitchMetadata* switchMeta(const std::string& name) const;
     const RouterMetadata* routerMeta(const std::string& name) const;
 
+    void updateHostMetadata(const std::string& name,
+                            const std::string& ipAddress,
+                            const std::string& defaultGateway);
+    void updateSwitchVlan(const std::string& name, const VlanConfig& cfg);
+
     void print(std::ostream& out) const;
 
     void save(const std::string& filename) const;
