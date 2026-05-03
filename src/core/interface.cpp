@@ -4,6 +4,7 @@
 #include "core/node.hpp"
 
 #include <iomanip>
+#include <iostream>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -63,6 +64,10 @@ void Interface::detachLink() {
 
 void Interface::send(const ByteBuffer& rawBytes) {
     if (link_ == nullptr) {
+        std::cout << "[" << node_->name() << ":"
+                  << portNumber_ << "] drop "
+                  << rawBytes.size()
+                  << " bytes: interface is not connected\n";
         return;
     }
 

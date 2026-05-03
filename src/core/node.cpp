@@ -1,6 +1,7 @@
 #include "core/node.hpp"
 
 #include "core/interface.hpp"
+#include "core/link.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -58,7 +59,10 @@ bool Node::removeInterface(int portNumber) {
         return false;
     }
 
-    found->second->detachLink();
+    if (found->second->link() != nullptr) {
+        found->second->link()->disconnect();
+    }
+
     interfaces_.erase(found);
     return true;
 }

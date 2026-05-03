@@ -14,17 +14,38 @@ EthernetFrame::EthernetFrame(std::string dest, std::string src, std::uint16_t et
 ByteBuffer EthernetFrame::toBytes() const {
     ByteBuffer frame;
     bool tagged = (vlanId != kNoVlan);
+
+    if (tagged && (vlanId < 1 || vlanId > 4094)) {
+        throw std::invalid_argument("Invalid VLAN ID: " + std::to_string(vlanId));
+    }
+
     frame.reserve(14 + (tagged ? 4 : 0) + payload.size());
  
     auto pushMac = [&](const std::string& mac) {
-        std::string upper = mac;
-        std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c){ return std::toupper(c); });
-        std::istringstream ss(upper);
+        std::istringstream ss(mac);
         std::string token;
+        int count = 0;
+
         while (std::getline(ss, token, ':')) {
-            frame.push_back(static_cast<uint8_t>(std::stoul(token, nullptr, 16)));
+            if (token.size() != 2) {
+                throw std::invalid_argument("Invalid MAC address: " + mac);
+            }
+
+            std::size_t consumed = 0;
+            int value = std::stoi(token, &consumed, 16);
+            if (consumed != token.size() || value < 0 || value > 255) {
+                throw std::invalid_argument("Invalid MAC address: " + mac);
+            }
+
+            frame.push_back(static_cast<std::uint8_t>(value));
+            ++count;
+        }
+
+        if (count != 6) {
+            throw std::invalid_argument("Invalid MAC address: " + mac);
         }
     };
+
 
     pushMac(destMac);
  
