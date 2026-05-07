@@ -1,0 +1,93 @@
+#pragma once
+
+#include "core/node.hpp"
+#include "layer3/ipv4.hpp"
+
+#include <cstdint>
+#include <iosfwd>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace magi {
+
+struct RouterInterface {
+    int port = 0;
+    std::string ipAddress;
+    int vlanId = -1;
+};
+
+struct RoutingTableEntry {
+    std::string destinationCidr;
+    int prefixLen = 0;
+    std::string nextHopIp;
+    int outInterface = 0;
+    int vlanId = -1;
+};
+
+struct RouterArpEntry {
+    std::string ipAddress;
+    std::string macAddress;
+    int interfacePort = 0;
+};
+
+class Router : public Node {
+public:
+    explicit Router(std::string name);
+    Router(std::string name,
+           std::vector<RouterInterface> interfaces,
+           std::vector<RoutingTableEntry> routingTable = {});
+
+    void addRoutedInterface(int port,
+                            std::string ipAddress,
+                            int vlanId = -1);
+    bool removeRoutedInterface(int port);
+    const RouterInterface* interfaceByPort(int port) const;
+    const RouterInterface* interfaceForIp(const std::string& ipAddress) const;
+    const std::vector<RouterInterface>& routedInterfaces() const;
+
+    void addRoute(std::string destinationCidr,
+                  std::string nextHopIp,
+                  int outInterface,
+                  int vlanId = -1);
+    void clearRoutingTable();
+    const std::vector<RoutingTableEntry>& routingTable() const;
+    const RoutingTableEntry* longestPrefixMatch(const std::string& destinationIp) const;
+    void printRoutingTable(std::ostream& out) const;
+    void printInterfaces(std::ostream& out) const;
+
+    bool hasArpEntry(const std::string& ipAddress) const;
+    std::string lookupArp(const std::string& ipAddress) const;
+    void updateArpCache(const std::string& ipAddress,
+                        const std::string& macAddress,
+                        int interfacePort);
+    void clearArpCache();
+    void printArpCache(std::ostream& out) const;
+
+    void routePacket(Interface* ingressInterface,
+                     IPv4Packet packet,
+                     int ingressVlanId = -1);
+    void sendLayer3Packet(const std::string& nextHopIp,
+                          int outInterface,
+                          const ByteBuffer& l3Bytes,
+                          int vlanId = -1);
+    void sendArpRequest(const std::string& targetIp, int outInterface, int vlanId = -1);
+    void sendIcmpTimeExceeded(const IPv4Packet& originalPacket, int ingressPort);
+    void sendIcmpDestinationUnreachable(const IPv4Packet& originalPacket, int ingressPort);
+
+    void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) override;
+
+private:
+    std::vector<RouterInterface> interfaces_;
+    std::vector<RoutingTableEntry> routingTable_;
+    std::unordered_map<std::string, RouterArpEntry> arpCache_;
+
+    bool ownsIp(const std::string& ipAddress) const;
+    std::string interfaceMac(int port) const;
+    std::string nextHopForRoute(const RoutingTableEntry& route,
+                                const std::string& destinationIp) const;
+    void handleARP(Interface* sourceInterface, const ByteBuffer& payload, int vlanId);
+    void handleIPv4(Interface* sourceInterface, const ByteBuffer& payload, int vlanId);
+};
+
+} // namespace magi
