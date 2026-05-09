@@ -31,6 +31,12 @@ struct RouterArpEntry {
     int interfacePort = 0;
 };
 
+struct RouterPendingPacket {
+    ByteBuffer l3Bytes;
+    int outInterface = 0;
+    int vlanId = -1;
+};
+
 class Router : public Node {
 public:
     explicit Router(std::string name);
@@ -38,9 +44,7 @@ public:
            std::vector<RouterInterface> interfaces,
            std::vector<RoutingTableEntry> routingTable = {});
 
-    void addRoutedInterface(int port,
-                            std::string ipAddress,
-                            int vlanId = -1);
+    void addRoutedInterface(int port, std::string ipAddress, int vlanId = -1);
     bool removeRoutedInterface(int port);
     const RouterInterface* interfaceByPort(int port) const;
     const RouterInterface* interfaceForIp(const std::string& ipAddress) const;
@@ -72,8 +76,12 @@ public:
                           const ByteBuffer& l3Bytes,
                           int vlanId = -1);
     void sendArpRequest(const std::string& targetIp, int outInterface, int vlanId = -1);
-    void sendIcmpTimeExceeded(const IPv4Packet& originalPacket, int ingressPort);
-    void sendIcmpDestinationUnreachable(const IPv4Packet& originalPacket, int ingressPort);
+    void sendIcmpTimeExceeded(const IPv4Packet& originalPacket,
+                              int ingressPort,
+                              int ingressVlanId = -1);
+    void sendIcmpDestinationUnreachable(const IPv4Packet& originalPacket,
+                                        int ingressPort,
+                                        int ingressVlanId = -1);
 
     void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) override;
 
@@ -81,11 +89,21 @@ private:
     std::vector<RouterInterface> interfaces_;
     std::vector<RoutingTableEntry> routingTable_;
     std::unordered_map<std::string, RouterArpEntry> arpCache_;
+    std::unordered_map<std::string, std::vector<RouterPendingPacket>> arpQueue_;
 
     bool ownsIp(const std::string& ipAddress) const;
+    bool acceptsVlan(int port, int vlanId) const;
+    const RouterInterface* interfaceByPortAndVlan(int port, int vlanId) const;
+    int effectiveVlanForRoute(const RoutingTableEntry& route) const;
     std::string interfaceMac(int port) const;
+    std::string sourceIpForPort(int port, int vlanId = -1) const;
     std::string nextHopForRoute(const RoutingTableEntry& route,
                                 const std::string& destinationIp) const;
+    void queuePacket(const std::string& nextHopIp,
+                     int outInterface,
+                     const ByteBuffer& l3Bytes,
+                     int vlanId);
+    void flushQueuedPackets(const std::string& nextHopIp);
     void handleARP(Interface* sourceInterface, const ByteBuffer& payload, int vlanId);
     void handleIPv4(Interface* sourceInterface, const ByteBuffer& payload, int vlanId);
 };
