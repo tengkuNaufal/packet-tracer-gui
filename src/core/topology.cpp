@@ -1,8 +1,11 @@
 #include "core/topology.hpp"
 
 #include "core/interface.hpp"
+#include "layer2/ethernet.hpp"
 #include "layer2/host.hpp"
 #include "layer2/switch.hpp"
+#include "layer3/ipv4.hpp"
+#include "layer3/router.hpp"
 #include "lib/json.hpp"
 
 #include <algorithm>
@@ -57,6 +60,69 @@ void validateNodeName(const std::string& name) {
 int defaultPortFor(const Node* node) {
     if (node->type() == NodeType::Host) return 1;
     throw std::runtime_error("Port number required for non-host device: " + node->name());
+}
+
+std::string vlanLabel(int vlanId) {
+    if (vlanId == EthernetFrame::kNoVlan) return "-";
+    return std::to_string(vlanId);
+}
+
+void validateRouterInterfaceConfig(const std::string& routerName,
+                                   const RouterInterfaceConfig& cfg) {
+    if (cfg.port <= 0) {
+        throw std::runtime_error("Router " + routerName +
+                                 " interface port must be positive");
+    }
+    if (cfg.ipAddress.empty()) {
+        throw std::runtime_error("Router " + routerName +
+                                 " interface on port " + std::to_string(cfg.port) +
+                                 " is missing ip_address");
+    }
+    if (cfg.vlanId != EthernetFrame::kNoVlan &&
+        (cfg.vlanId < 1 || cfg.vlanId > 4094)) {
+        throw std::runtime_error("Router " + routerName +
+                                 " interface on port " + std::to_string(cfg.port) +
+                                 ": vlan_id must be in 1..4094");
+    }
+    try {
+        (void)IPv4Packet::ipToUint32(cfg.ipAddress);
+        (void)IPv4Packet::prefixLength(cfg.ipAddress);
+    } catch (const std::exception& e) {
+        throw std::runtime_error("Router " + routerName +
+                                 " interface on port " + std::to_string(cfg.port) +
+                                 ": invalid ip/cidr '" + cfg.ipAddress +
+                                 "' (" + e.what() + ")");
+    }
+}
+
+void validateRouteEntry(const std::string& routerName,
+                        const RouteEntry& entry) {
+    if (entry.destination.empty()) {
+        throw std::runtime_error("Router " + routerName +
+                                 " route is missing destination");
+    }
+    if (entry.interfacePort <= 0) {
+        throw std::runtime_error("Router " + routerName +
+                                 " route to '" + entry.destination +
+                                 "' must specify a positive interface port");
+    }
+    if (entry.vlanId != EthernetFrame::kNoVlan &&
+        (entry.vlanId < 1 || entry.vlanId > 4094)) {
+        throw std::runtime_error("Router " + routerName +
+                                 " route to '" + entry.destination +
+                                 "': vlan_id must be in 1..4094");
+    }
+    try {
+        (void)IPv4Packet::ipToUint32(entry.destination);
+        (void)IPv4Packet::prefixLength(entry.destination);
+        if (!entry.nextHop.empty() && entry.nextHop != "0.0.0.0") {
+            (void)IPv4Packet::ipToUint32(entry.nextHop);
+        }
+    } catch (const std::exception& e) {
+        throw std::runtime_error("Router " + routerName +
+                                 " route to '" + entry.destination +
+                                 "': invalid IP (" + e.what() + ")");
+    }
 }
 
 std::string formatEndpoint(const Interface* iface) {
@@ -125,24 +191,34 @@ Node* Topology::createRouter(const std::string& name,
     if (nodes_.count(name)) {
         throw std::runtime_error("Node already exists: " + name);
     }
-    std::set<int> seenPorts;
+    std::set<std::pair<int, int>> seenInterfaces;
     for (const auto& cfg : interfaces) {
-        if (cfg.port <= 0) {
-            throw std::runtime_error("Router " + name +
-                                     " interface port must be positive");
-        }
-        if (!seenPorts.insert(cfg.port).second) {
+        validateRouterInterfaceConfig(name, cfg);
+        auto key = std::make_pair(cfg.port, cfg.vlanId);
+        if (!seenInterfaces.insert(key).second) {
             throw std::runtime_error("Router " + name +
                                      " has duplicate interface on port " +
-                                     std::to_string(cfg.port));
+                                     std::to_string(cfg.port) +
+                                     " VLAN " + vlanLabel(cfg.vlanId));
         }
     }
-    auto node = std::make_shared<Node>(name, NodeType::Router);
-    for (const auto& cfg : interfaces) {
-        node->addInterface(cfg.port);
+    for (const auto& entry : routingTable) {
+        validateRouteEntry(name, entry);
     }
-    Node* raw = node.get();
-    nodes_.emplace(name, std::move(node));
+
+    auto router = std::make_shared<Router>(name);
+    for (const auto& cfg : interfaces) {
+        router->addRoutedInterface(cfg.port, cfg.ipAddress, cfg.vlanId);
+    }
+    for (const auto& entry : routingTable) {
+        router->addRoute(entry.destination,
+                         entry.nextHop,
+                         entry.interfacePort,
+                         entry.vlanId);
+    }
+
+    Node* raw = router.get();
+    nodes_.emplace(name, std::move(router));
     routerMeta_[name] = RouterMetadata{std::move(interfaces), std::move(routingTable)};
     return raw;
 }
@@ -353,6 +429,83 @@ void Topology::updateSwitchVlan(const std::string& name, const VlanConfig& cfg) 
     vlans.push_back(cfg);
 }
 
+void Topology::updateRouterInterface(const std::string& name,
+                                     const RouterInterfaceConfig& cfg) {
+    auto it = routerMeta_.find(name);
+    if (it == routerMeta_.end()) {
+        throw std::runtime_error("Unknown router: " + name);
+    }
+    validateRouterInterfaceConfig(name, cfg);
+
+    auto* router = dynamic_cast<Router*>(getNode(name));
+    if (!router) {
+        throw std::runtime_error("Router " + name + " is not initialized");
+    }
+
+    auto& interfaces = it->second.interfaces;
+    for (auto& existing : interfaces) {
+        if (existing.port == cfg.port && existing.vlanId == cfg.vlanId) {
+            existing = cfg;
+            router->removeRoutedInterface(cfg.port);
+            router->addRoutedInterface(cfg.port, cfg.ipAddress, cfg.vlanId);
+            return;
+        }
+    }
+    interfaces.push_back(cfg);
+    router->addRoutedInterface(cfg.port, cfg.ipAddress, cfg.vlanId);
+}
+
+void Topology::updateRouterRoute(const std::string& name, const RouteEntry& entry) {
+    auto it = routerMeta_.find(name);
+    if (it == routerMeta_.end()) {
+        throw std::runtime_error("Unknown router: " + name);
+    }
+    validateRouteEntry(name, entry);
+
+    auto* router = dynamic_cast<Router*>(getNode(name));
+    if (!router) {
+        throw std::runtime_error("Router " + name + " is not initialized");
+    }
+
+    auto& routes = it->second.routingTable;
+    for (auto& existing : routes) {
+        if (existing.destination == entry.destination) {
+            existing = entry;
+            router->clearRoutingTable();
+            for (const auto& r : routes) {
+                router->addRoute(r.destination, r.nextHop, r.interfacePort, r.vlanId);
+            }
+            return;
+        }
+    }
+    routes.push_back(entry);
+    router->addRoute(entry.destination, entry.nextHop,
+                     entry.interfacePort, entry.vlanId);
+}
+
+bool Topology::removeRouterRoute(const std::string& name,
+                                 const std::string& destination) {
+    auto it = routerMeta_.find(name);
+    if (it == routerMeta_.end()) return false;
+
+    auto* router = dynamic_cast<Router*>(getNode(name));
+    if (!router) return false;
+
+    auto& routes = it->second.routingTable;
+    auto removed = std::remove_if(routes.begin(), routes.end(),
+        [&destination](const RouteEntry& r) {
+            return r.destination == destination;
+        });
+    if (removed == routes.end()) return false;
+
+    routes.erase(removed, routes.end());
+    router->clearRoutingTable();
+    for (const auto& r : routes) {
+        router->addRoute(r.destination, r.nextHop, r.interfacePort, r.vlanId);
+    }
+    return true;
+}
+
 void Topology::print(std::ostream& out) const {
     auto hostList = hosts();
     auto switchList = switches();
@@ -392,7 +545,9 @@ void Topology::print(std::ostream& out) const {
         out << "    - " << r->name() << '\n';
         if (meta) {
             for (const auto& iface : meta->interfaces) {
-                out << "        port " << iface.port << " ip=" << iface.ipAddress;
+                out << "        port " << iface.port
+                    << " ip=" << iface.ipAddress
+                    << " vlan=" << vlanLabel(iface.vlanId);
                 if (Interface* intf = r->getInterface(iface.port)) {
                     out << " mac=" << intf->macAddress();
                 }
@@ -402,8 +557,10 @@ void Topology::print(std::ostream& out) const {
                 out << "        routing table:\n";
                 for (const auto& rt : meta->routingTable) {
                     out << "          " << rt.destination
-                        << " via " << rt.nextHop
-                        << " (port " << rt.interfacePort << ")\n";
+                        << " via "
+                        << (rt.nextHop.empty() ? "connected" : rt.nextHop)
+                        << " (port " << rt.interfacePort
+                        << ", vlan " << vlanLabel(rt.vlanId) << ")\n";
                 }
             }
         }
@@ -468,6 +625,9 @@ void Topology::save(const std::string& filename) const {
                 json::Value ifEntry = json::Value::makeObject();
                 ifEntry["port"] = cfg.port;
                 ifEntry["ip_address"] = cfg.ipAddress;
+                if (cfg.vlanId != EthernetFrame::kNoVlan) {
+                    ifEntry["vlan_id"] = cfg.vlanId;
+                }
                 ifsArr.push(std::move(ifEntry));
             }
             entry["interfaces"] = std::move(ifsArr);
@@ -478,6 +638,9 @@ void Topology::save(const std::string& filename) const {
                 rEntry["destination"] = rt.destination;
                 rEntry["next_hop"] = rt.nextHop;
                 rEntry["interface"] = rt.interfacePort;
+                if (rt.vlanId != EthernetFrame::kNoVlan) {
+                    rEntry["vlan_id"] = rt.vlanId;
+                }
                 routesArr.push(std::move(rEntry));
             }
             entry["routing_table"] = std::move(routesArr);
@@ -541,6 +704,9 @@ void Topology::applyJson(const json::Value& root) {
                     RouterInterfaceConfig cfg;
                     cfg.port = i.at("port").asInt();
                     cfg.ipAddress = i.at("ip_address").asString();
+                    cfg.vlanId = i.contains("vlan_id")
+                        ? i.at("vlan_id").asInt()
+                        : EthernetFrame::kNoVlan;
                     ifs.push_back(std::move(cfg));
                 }
             }
@@ -549,8 +715,13 @@ void Topology::applyJson(const json::Value& root) {
                 for (const auto& rt : r.at("routing_table").asArray()) {
                     RouteEntry e;
                     e.destination = rt.at("destination").asString();
-                    e.nextHop = rt.at("next_hop").asString();
+                    e.nextHop = rt.contains("next_hop")
+                        ? rt.at("next_hop").asString()
+                        : "";
                     e.interfacePort = rt.at("interface").asInt();
+                    e.vlanId = rt.contains("vlan_id")
+                        ? rt.at("vlan_id").asInt()
+                        : EthernetFrame::kNoVlan;
                     routes.push_back(std::move(e));
                 }
             }

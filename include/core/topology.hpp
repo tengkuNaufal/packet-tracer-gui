@@ -24,12 +24,14 @@ struct VlanConfig {
 struct RouterInterfaceConfig {
     int port = 0;
     std::string ipAddress;
+    int vlanId = -1;
 };
 
 struct RouteEntry {
     std::string destination;
     std::string nextHop;
     int interfacePort = 0;
+    int vlanId = -1;
 };
 
 struct HostMetadata {
@@ -96,6 +98,11 @@ public:
                             const std::string& ipAddress,
                             const std::string& defaultGateway);
     void updateSwitchVlan(const std::string& name, const VlanConfig& cfg);
+    void updateRouterInterface(const std::string& name,
+                               const RouterInterfaceConfig& cfg);
+    void updateRouterRoute(const std::string& name, const RouteEntry& entry);
+    bool removeRouterRoute(const std::string& name,
+                           const std::string& destination);
 
     void print(std::ostream& out) const;
 
