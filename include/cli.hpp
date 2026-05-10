@@ -10,6 +10,7 @@ class Topology;
 class Node;
 class Host;
 class Switch;
+class Router;
 
 class CLI {
 public:
@@ -42,7 +43,10 @@ private:
     void cmdDeviceAction(const Tokens& tokens);
     void cmdHostAction(Host* host, const Tokens& tokens);
     void cmdSwitchAction(Switch* sw, const Tokens& tokens);
-    void cmdRouterAction(Node* router, const Tokens& tokens);
+    void cmdRouterAction(Router* router, const Tokens& tokens);
+
+    void cmdHostPing(Host* host, const Tokens& tokens);
+    void cmdHostTraceroute(Host* host, const Tokens& tokens);
 
     void printRouter(Node* router) const;
 

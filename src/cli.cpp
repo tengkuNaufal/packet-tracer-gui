@@ -4,12 +4,17 @@
 #include "core/link.hpp"
 #include "core/node.hpp"
 #include "core/topology.hpp"
+#include "layer2/ethernet.hpp"
 #include "layer2/host.hpp"
 #include "layer2/switch.hpp"
+#include "layer3/ipv4.hpp"
+#include "layer3/router.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -21,7 +26,7 @@ namespace magi {
 namespace {
 
 constexpr const char* kDefaultTopologyFile = "topology.json";
-constexpr const char* kVersionString       = "Magi System CLI v0.2.0 (Milestone 2)";
+constexpr const char* kVersionString       = "Magi System CLI v0.2.1 (Milestone 2)";
 
 std::vector<std::string> tokenize(const std::string& line) {
     std::vector<std::string> tokens;
@@ -153,34 +158,38 @@ void CLI::cmdHelp(const Tokens& tokens) {
         if (topic == "host") {
             std::cout <<
                 "Host commands:\n"
-                "  <host> ipconfig                          show IP, gateway, MAC\n"
-                "  <host> ipconfig <ip/cidr> [gateway]      assign IP / gateway\n"
-                "  <host> arp                               show ARP cache\n"
-                "  <host> arp -d                            clear ARP cache\n"
-                "  <host> arping <ip>                       send ARP request only\n"
-                "  <host> ping <ip>                         send ICMP Echo Request\n"
-                "  <host> traceroute <ip>                   trace route with increasing TTL\n"
-                "  <host> show interface                    show host interface info\n";
+                "  <host> ipconfig                              show IP, gateway, MAC\n"
+                "  <host> ipconfig <ip/cidr> [gateway]          assign IP / gateway\n"
+                "  <host> arp                                   show ARP cache\n"
+                "  <host> arp -d                                clear ARP cache\n"
+                "  <host> arping <ip>                           send ARP request only\n"
+                "  <host> ping <ip> [count] [ttl]               send ICMP Echo Requests\n"
+                "  <host> traceroute <ip> [max_hops]            trace hop-by-hop with TTL probes\n"
+                "  <host> show interface                        show host interface info\n";
             return;
         }
         if (topic == "switch") {
             std::cout <<
                 "Switch commands:\n"
-                "  <switch> mac                             show MAC address table\n"
-                "  <switch> mac -d                          clear MAC address table\n"
-                "  <switch> vlan <port> access <vlan_id>    set port mode access\n"
-                "  <switch> vlan <port> trunk               set port mode trunk\n"
-                "  <switch> show vlan                       show VLAN configuration\n"
+                "  <switch> mac                                 show MAC address table\n"
+                "  <switch> mac -d                              clear MAC address table\n"
+                "  <switch> vlan <port> access <vlan_id>        set port mode access\n"
+                "  <switch> vlan <port> trunk                   set port mode trunk\n"
+                "  <switch> show vlan                           show VLAN configuration\n"
                 "  <switch> show mac | show mac-address-table   show MAC table\n"
-                "  <switch> show interface[s]               show port states\n";
+                "  <switch> show interface[s]                   show port states\n";
             return;
         }
         if (topic == "router") {
             std::cout <<
-                "Router commands (full Layer 3 lands in Milestone 2):\n"
-                "  <router> route                           show routing table\n"
-                "  <router> show ip interface brief         summary of interface IPs\n"
-                "  <router> arp                             (Milestone 2)\n";
+                "Router commands:\n"
+                "  <router> route                               show routing table\n"
+                "  <router> show ip route                       show routing table (alt)\n"
+                "  <router> show ip interface brief             show IP/CIDR per port\n"
+                "  <router> show interface[s]                   show interface details\n"
+                "  <router> show arp                            show ARP cache\n"
+                "  <router> arp                                 show ARP cache\n"
+                "  <router> arp -d                              clear ARP cache\n";
             return;
         }
     }
@@ -199,9 +208,12 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  help [host|switch|router]                topic-specific help\n"
         "  exit | quit\n"
         "\n"
-        "Layer 3 testing (Milestone 2):\n"
-        "  <host> ping <ip>            send ICMP Echo Request\n"
-        "  <host> traceroute <ip>      trace route hop-by-hop via ICMP TTL probes\n"
+        "Layer 3 testing:\n"
+        "  <host> ping <ip> [count] [ttl]   send ICMP Echo Requests\n"
+        "  <host> traceroute <ip> [hops]    trace route hop-by-hop via ICMP TTL probes\n"
+        "  <router> route                   show routing table (LPM)\n"
+        "  <router> show ip interface brief show IP/CIDR per port\n"
+        "  <router> arp [-d]                show or clear router ARP cache\n"
         "\n"
         "Layer 2 inspection:\n"
         "  <host> arping <ip>          send ARP request only\n"
@@ -381,7 +393,7 @@ void CLI::cmdDeviceAction(const Tokens& tokens) {
             cmdSwitchAction(dynamic_cast<Switch*>(node), tokens);
             break;
         case NodeType::Router:
-            cmdRouterAction(node, tokens);
+            cmdRouterAction(dynamic_cast<Router*>(node), tokens);
             break;
     }
 }
@@ -438,110 +450,12 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
     }
 
     if (action == "ping") {
-        if (tokens.size() < 3) {
-            std::cout << "Usage: " << host->name() << " ping <ip>\n";
-            return;
-        }
-        const std::string& target = tokens[2];
-
-        std::cout << "\n=== [" << host->name() << "] PING " << target
-                  << " (ICMP Echo Request) ===\n";
-
-        host->clearLastIcmpObservation();
-        auto t0 = std::chrono::steady_clock::now();
-        bool ok = true;
-        try {
-            host->sendIcmpEchoRequest(target, 64, 1);
-        } catch (const std::exception& e) {
-            std::cout << "[" << host->name() << "] ping gagal: " << e.what() << '\n';
-            ok = false;
-        }
-        auto t1 = std::chrono::steady_clock::now();
-
-        if (ok) {
-            auto rtt = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            std::cout << "--- Hasil ping " << target << " ---\n";
-            if (!host->hasLastIcmpObservation()) {
-                std::cout << "Request timed out.\n";
-            } else {
-                const IcmpObservation& obs = host->lastIcmpObservation();
-                if (obs.type == IcmpObservationType::EchoReply) {
-                    std::cout << "Reply from " << obs.sourceIp
-                              << ": bytes=" << obs.payloadBytes
-                              << " time=" << rtt << "ms"
-                              << " TTL=" << static_cast<int>(obs.ttl) << "\n";
-                } else if (obs.type == IcmpObservationType::TimeExceeded) {
-                    std::cout << "TTL expired in transit from " << obs.sourceIp
-                              << " time=" << rtt << "ms\n";
-                } else if (obs.type == IcmpObservationType::DestinationUnreachable) {
-                    std::cout << "Destination unreachable from " << obs.sourceIp
-                              << " code=" << static_cast<int>(obs.code)
-                              << " time=" << rtt << "ms\n";
-                } else {
-                    std::cout << "Unhandled ICMP observation: "
-                              << icmpObservationLabel(obs.type) << "\n";
-                }
-            }
-        }
-        std::cout << std::flush;
+        cmdHostPing(host, tokens);
         return;
     }
 
-    if (action == "traceroute") {
-        if (tokens.size() < 3) {
-            std::cout << "Usage: " << host->name() << " traceroute <ip>\n";
-            return;
-        }
-
-        const std::string& target = tokens[2];
-        constexpr int kMaxHops = 30;
-
-        std::cout << "\n=== [" << host->name() << "] TRACEROUTE "
-                  << target << " (max " << kMaxHops << " hops) ===\n";
-
-        for (int ttl = 1; ttl <= kMaxHops; ++ttl) {
-            host->clearLastIcmpObservation();
-            auto t0 = std::chrono::steady_clock::now();
-            bool ok = true;
-            try {
-                host->sendIcmpEchoRequest(target,
-                                          static_cast<std::uint8_t>(ttl),
-                                          static_cast<std::uint16_t>(ttl));
-            } catch (const std::exception& e) {
-                std::cout << std::setw(2) << ttl
-                          << "  error: " << e.what() << "\n";
-                ok = false;
-            }
-            auto t1 = std::chrono::steady_clock::now();
-
-            if (!ok) {
-                return;
-            }
-
-            auto rtt = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            if (!host->hasLastIcmpObservation()) {
-                std::cout << std::setw(2) << ttl
-                          << "  *  Request timed out.\n";
-                continue;
-            }
-
-            const IcmpObservation& obs = host->lastIcmpObservation();
-            std::cout << std::setw(2) << ttl << "  "
-                      << std::setw(16) << obs.sourceIp
-                      << "  " << rtt << "ms"
-                      << "  " << icmpObservationLabel(obs.type);
-
-            if (obs.type == IcmpObservationType::DestinationUnreachable) {
-                std::cout << " code=" << static_cast<int>(obs.code);
-            }
-            std::cout << "\n";
-
-            if (obs.type == IcmpObservationType::EchoReply ||
-                obs.type == IcmpObservationType::DestinationUnreachable) {
-                break;
-            }
-        }
-        std::cout << std::flush;
+    if (action == "traceroute" || action == "tracert") {
+        cmdHostTraceroute(host, tokens);
         return;
     }
 
@@ -657,66 +571,77 @@ void CLI::cmdSwitchAction(Switch* sw, const Tokens& tokens) {
               << "' is not supported on a switch (try 'help switch').\n";
 }
 
-void CLI::cmdRouterAction(Node* router, const Tokens& tokens) {
-    const std::string& action = tokens[1];
-    const auto* meta = topology_->routerMeta(router->name());
+void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
+    if (!router) {
+        std::cout << "Internal error: node is not a Router\n";
+        return;
+    }
 
-    if (action == "route" || (action == "show" && tokens.size() >= 3 &&
-                              (tokens[2] == "ip" || tokens[2] == "route"))) {
-        std::cout << "[" << router->name() << "] Routing table\n";
-        if (!meta || meta->routingTable.empty()) {
-            std::cout << "  <empty>\n";
+    const std::string& action = tokens[1];
+
+    if (action == "route") {
+        router->printRoutingTable(std::cout);
+        return;
+    }
+
+    if (action == "arp") {
+        if (tokens.size() >= 3 && tokens[2] == "-d") {
+            router->clearArpCache();
+            std::cout << "[" << router->name() << "] ARP cache cleared\n";
             return;
         }
-        std::cout << "  " << std::left
-                  << std::setw(22) << "DESTINATION"
-                  << std::setw(20) << "NEXT HOP"
-                  << "INTERFACE\n";
-        for (const auto& rt : meta->routingTable) {
-            std::cout << "  " << std::left
-                      << std::setw(22) << rt.destination
-                      << std::setw(20) << rt.nextHop
-                      << rt.interfacePort << '\n';
+        router->printArpCache(std::cout);
+        return;
+    }
+
+    if (action == "ip") {
+        if (tokens.size() >= 3 && tokens[2] == "route") {
+            router->printRoutingTable(std::cout);
+            return;
         }
+        std::cout << "Usage: " << router->name()
+                  << " ip route   |  " << router->name()
+                  << " ip route add <dest/cidr> <next_hop|0.0.0.0> <port> [vlan]\n";
         return;
     }
 
     if (action == "show") {
-        if (tokens.size() >= 5 && tokens[2] == "ip" &&
-            tokens[3] == "interface" && tokens[4] == "brief") {
-            std::cout << "[" << router->name() << "] IP interfaces\n";
-            std::cout << "  " << std::left
-                      << std::setw(8)  << "PORT"
-                      << std::setw(22) << "IP-ADDRESS"
-                      << std::setw(20) << "MAC"
-                      << "STATUS\n";
-            if (meta) {
-                for (const auto& cfg : meta->interfaces) {
-                    Interface* iface = router->getInterface(cfg.port);
-                    std::string mac = iface ? iface->macAddress() : "-";
-                    std::string status = (iface && iface->isConnected()) ? "up" : "down";
-                    std::cout << "  " << std::left
-                              << std::setw(8)  << cfg.port
-                              << std::setw(22) << cfg.ipAddress
-                              << std::setw(20) << mac
-                              << status << '\n';
-                }
-            }
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << router->name()
+                      << " show <ip interface brief | route | arp | interfaces>\n";
             return;
+        }
+        const std::string& sub = tokens[2];
+        if (sub == "interface" || sub == "interfaces") {
+            router->printInterfaces(std::cout);
+            return;
+        }
+        if (sub == "route" || sub == "routes") {
+            router->printRoutingTable(std::cout);
+            return;
+        }
+        if (sub == "arp") {
+            router->printArpCache(std::cout);
+            return;
+        }
+        if (sub == "ip") {
+            if (tokens.size() >= 5 &&
+                tokens[3] == "interface" && tokens[4] == "brief") {
+                router->printInterfaces(std::cout);
+                return;
+            }
+            if (tokens.size() >= 4 && tokens[3] == "route") {
+                router->printRoutingTable(std::cout);
+                return;
+            }
         }
         std::cout << "Unknown 'show' target for router: "
                   << joinTokens(tokens, 2) << "\n";
         return;
     }
 
-    if (action == "arp") {
-        std::cout << "[" << router->name()
-                  << "] ARP cache will be available in Milestone 2.\n";
-        return;
-    }
-
     std::cout << "[" << router->name() << "] action '" << action
-              << "' is not supported on a router yet (try 'help router').\n";
+              << "' is not supported on a router (try 'help router').\n";
 }
 
 void CLI::printRouter(Node* router) const {
@@ -727,6 +652,209 @@ void CLI::printRouter(Node* router) const {
         std::cout << "  routes=" << meta->routingTable.size();
     }
     std::cout << '\n';
+}
+
+void CLI::cmdHostPing(Host* host, const Tokens& tokens) {
+    if (tokens.size() < 3) {
+        std::cout << "Usage: " << host->name()
+                  << " ping <ip> [count] [ttl]\n";
+        return;
+    }
+
+    const std::string& target = tokens[2];
+
+    int count = 4;
+    int ttl = 64;
+    if (tokens.size() >= 4) {
+        count = parseIntegerArgument(tokens[3], "count");
+        if (count <= 0 || count > 100) {
+            throw std::runtime_error("Invalid count: must be between 1 and 100");
+        }
+    }
+    if (tokens.size() >= 5) {
+        int ttlArg = parseIntegerArgument(tokens[4], "ttl");
+        if (ttlArg <= 0 || ttlArg > 255) {
+            throw std::runtime_error("Invalid ttl: must be between 1 and 255");
+        }
+        ttl = ttlArg;
+    }
+
+    if (host->ipAddress().empty()) {
+        std::cout << "[" << host->name()
+                  << "] ping gagal: host belum punya IP. "
+                  << "Set dulu via 'ipconfig <ip/cidr> [gateway]'.\n";
+        return;
+    }
+
+    std::cout << "\nPinging " << target
+              << " from " << host->getIP()
+              << " with " << 32 << " bytes of data:\n";
+
+    int sent = 0;
+    int received = 0;
+    long long minMs = -1;
+    long long maxMs = 0;
+    long long sumMs = 0;
+
+    for (int i = 0; i < count; ++i) {
+        host->clearLastIcmpObservation();
+        ++sent;
+
+        auto t0 = std::chrono::steady_clock::now();
+        bool sendOk = true;
+        std::string sendError;
+        try {
+            host->sendIcmpEchoRequest(target,
+                                      static_cast<std::uint8_t>(ttl),
+                                      static_cast<std::uint16_t>(i + 1));
+        } catch (const std::exception& e) {
+            sendOk = false;
+            sendError = e.what();
+        }
+        auto t1 = std::chrono::steady_clock::now();
+        long long rtt = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+
+        if (!sendOk) {
+            std::cout << "  Request failed: " << sendError << "\n";
+            continue;
+        }
+
+        if (!host->hasLastIcmpObservation()) {
+            std::cout << "  Request timed out.\n";
+            continue;
+        }
+
+        const IcmpObservation& obs = host->lastIcmpObservation();
+        if (obs.type == IcmpObservationType::EchoReply) {
+            std::cout << "Reply from " << obs.sourceIp
+                      << ": bytes=" << obs.payloadBytes
+                      << " time=" << rtt << "ms"
+                      << " TTL=" << static_cast<int>(obs.ttl) << "\n";
+            ++received;
+            sumMs += rtt;
+            if (minMs < 0 || rtt < minMs) minMs = rtt;
+            if (rtt > maxMs) maxMs = rtt;
+        } else if (obs.type == IcmpObservationType::TimeExceeded) {
+            std::cout << "Reply from " << obs.sourceIp
+                      << ": TTL expired in transit"
+                      << " time=" << rtt << "ms\n";
+        } else if (obs.type == IcmpObservationType::DestinationUnreachable) {
+            std::cout << "Reply from " << obs.sourceIp
+                      << ": Destination host unreachable"
+                      << " (code=" << static_cast<int>(obs.code) << ")"
+                      << " time=" << rtt << "ms\n";
+        } else {
+            std::cout << "  Unhandled ICMP observation: "
+                      << icmpObservationLabel(obs.type) << "\n";
+        }
+    }
+
+    std::cout << "\nPing statistics for " << target << ":\n";
+    int lost = sent - received;
+    int lossPct = sent > 0 ? (lost * 100) / sent : 0;
+    std::cout << "    Packets: Sent = " << sent
+              << ", Received = " << received
+              << ", Lost = " << lost
+              << " (" << lossPct << "% loss),\n";
+    if (received > 0) {
+        long long avg = sumMs / received;
+        std::cout << "Approximate round trip times in milli-seconds:\n";
+        std::cout << "    Minimum = " << minMs
+                  << "ms, Maximum = " << maxMs
+                  << "ms, Average = " << avg << "ms\n";
+    }
+    std::cout << std::flush;
+}
+
+void CLI::cmdHostTraceroute(Host* host, const Tokens& tokens) {
+    if (tokens.size() < 3) {
+        std::cout << "Usage: " << host->name()
+                  << " traceroute <ip> [max_hops]\n";
+        return;
+    }
+
+    const std::string& target = tokens[2];
+
+    int maxHops = 30;
+    if (tokens.size() >= 4) {
+        int hopsArg = parseIntegerArgument(tokens[3], "max_hops");
+        if (hopsArg <= 0 || hopsArg > 64) {
+            throw std::runtime_error("Invalid max_hops: must be between 1 and 64");
+        }
+        maxHops = hopsArg;
+    }
+
+    if (host->ipAddress().empty()) {
+        std::cout << "[" << host->name()
+                  << "] traceroute gagal: host belum punya IP. "
+                  << "Set dulu via 'ipconfig <ip/cidr> [gateway]'.\n";
+        return;
+    }
+
+    std::cout << "\nTracing route to " << target
+              << " from " << host->getIP()
+              << " over a maximum of " << maxHops << " hops:\n\n";
+
+    bool reached = false;
+
+    for (int ttl = 1; ttl <= maxHops; ++ttl) {
+        host->clearLastIcmpObservation();
+        auto t0 = std::chrono::steady_clock::now();
+        bool sendOk = true;
+        std::string sendError;
+        try {
+            host->sendIcmpEchoRequest(target,
+                                      static_cast<std::uint8_t>(ttl),
+                                      static_cast<std::uint16_t>(ttl));
+        } catch (const std::exception& e) {
+            sendOk = false;
+            sendError = e.what();
+        }
+        auto t1 = std::chrono::steady_clock::now();
+        long long rtt = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+
+        std::cout << " " << std::setw(2) << ttl;
+
+        if (!sendOk) {
+            std::cout << "   error: " << sendError << "\n";
+            return;
+        }
+
+        if (!host->hasLastIcmpObservation()) {
+            std::cout << "   *        Request timed out.\n";
+            continue;
+        }
+
+        const IcmpObservation& obs = host->lastIcmpObservation();
+        std::cout << "   " << std::setw(5) << rtt << " ms"
+                  << "   " << obs.sourceIp;
+
+        if (obs.type == IcmpObservationType::EchoReply) {
+            std::cout << "   [target reached]";
+            std::cout << "\n";
+            reached = true;
+            break;
+        } else if (obs.type == IcmpObservationType::DestinationUnreachable) {
+            std::cout << "   !H (Destination Unreachable, code="
+                      << static_cast<int>(obs.code) << ")";
+            std::cout << "\n";
+            reached = true;
+            break;
+        } else if (obs.type == IcmpObservationType::TimeExceeded) {
+            std::cout << "\n";
+        } else {
+            std::cout << "   (" << icmpObservationLabel(obs.type) << ")";
+            std::cout << "\n";
+        }
+    }
+
+    if (!reached) {
+        std::cout << "\nTrace stopped after " << maxHops
+                  << " hops without reaching " << target << ".\n";
+    } else {
+        std::cout << "\nTrace complete.\n";
+    }
+    std::cout << std::flush;
 }
 
 } // namespace magi
