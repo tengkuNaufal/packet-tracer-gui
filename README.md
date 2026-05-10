@@ -26,28 +26,64 @@ Program akan masuk ke prompt interaktif:
 Magi>
 ```
 
-`save` dan `load` menggunakan `topology.json` di root sebagai file default jika nama file tidak diberikan. Untuk memuat skenario Milestone 1:
+`save` dan `load` menggunakan `topology.json` di root sebagai file default jika nama file tidak diberikan. Untuk rilis ini, `topology.json` adalah skenario default Milestone 2.
+
+Untuk memuat skenario default Milestone 2:
 
 ```text
 Magi> load
 ```
 
-Untuk memuat skenario Milestone 2 (Inter-VLAN routing):
+Snapshot topologi per milestone disimpan di folder `topologies/`:
 
 ```text
-Magi> load topology_m2.json
+Magi> load topologies/topology_m0.json
+Magi> load topologies/topology_m1.json
+Magi> load topologies/topology_m2.json
 ```
 
 Jika ingin langsung memuat topologi saat start:
 
 ```bash
 make all
-./bin/magi_system topology_m2.json
+./bin/magi_system topology.json
 ```
 
 ## Topologi Default
 
-`topology.json` berisi skenario Milestone 1:
+`topology.json` berisi skenario Milestone 2 (Inter-VLAN routing):
+
+- 4 host: `H1`/`H2` di subnet `10.10.10.0/24` (VLAN 10), `H3`/`H4` di subnet `10.10.20.0/24` (VLAN 20)
+- 1 switch `SW1` dengan trunk port `8` ke router
+- 1 router `R1` dengan dua sub-interface trunk: `10.10.10.254/24` (VLAN 10) dan `10.10.20.254/24` (VLAN 20)
+- Routing antar VLAN dilakukan oleh `R1` lewat Longest Prefix Match terhadap directly-connected routes
+- Tidak ada route ke `192.168.99.0/24` - sengaja untuk menguji **Destination Unreachable**
+
+Contoh pengujian Milestone 2:
+
+```text
+Magi> load
+Magi> R1 show ip interface brief        # IP/CIDR per port
+Magi> R1 route                          # Routing table + LPM
+Magi> H1 ping 10.10.10.2 1              # Same-VLAN ping
+Magi> H1 ping 10.10.20.1 1              # Inter-VLAN ping (lewat R1)
+Magi> H1 traceroute 10.10.20.1          # Hop-by-hop: 10.10.10.254 -> 10.10.20.1
+Magi> H1 ping 192.168.99.5 1            # ICMP Destination Unreachable dari R1
+Magi> H1 ping 10.10.20.1 1 1            # TTL=1 -> ICMP Time Exceeded dari R1
+Magi> R1 arp                            # ARP cache router
+```
+
+## Arsip Topologi
+
+Selain `topology.json` sebagai default rilis aktif, repository menyimpan snapshot topologi milestone di `topologies/`:
+
+| File | Fungsi |
+|------|--------|
+| `topologies/topology_m0.json` | Snapshot topologi default pada rilis v0.0.1 untuk validasi load/save JSON dan struktur node/link awal. |
+| `topologies/topology_m1.json` | Skenario Milestone 1 untuk regresi Ethernet, ARP, switching, MAC table, dan VLAN trunk/access. |
+| `topologies/topology_m2.json` | Salinan skenario default Milestone 2 untuk arsip rilis dan regresi L3. |
+
+`topologies/topology_m1.json` berisi skenario:
 
 - 5 host: `H1`, `H2`, `H3`, `H4`, `H5`
 - 2 switch: `SW1`, `SW2`
@@ -58,7 +94,7 @@ make all
 Contoh pengujian Milestone 1:
 
 ```text
-Magi> load
+Magi> load topologies/topology_m1.json
 Magi> H1 ping 10.0.0.2
 Magi> H1 ping 10.0.0.4
 Magi> SW1 mac
@@ -66,28 +102,19 @@ Magi> SW2 mac
 Magi> H1 arp
 ```
 
-## Topologi Milestone 2
+`topologies/topology_m0.json` mengikuti topologi default pada rilis v0.0.1:
 
-`topology_m2.json` berisi skenario Inter-VLAN routing:
+- 2 host: `H1` di subnet `192.168.1.0/24` dan `H2` di subnet `10.0.0.0/8`
+- 1 switch `SW1`
+- 1 router `R1` dengan interface menuju kedua subnet
+- 3 link dengan delay berbeda untuk validasi struktur topologi dan serialisasi JSON
 
-- 4 host: `H1`/`H2` di subnet `10.10.10.0/24` (VLAN 10), `H3`/`H4` di subnet `10.10.20.0/24` (VLAN 20)
-- 1 switch `SW1` dengan trunk port `8` ke router
-- 1 router `R1` dengan dua sub-interface trunk: `10.10.10.254/24` (VLAN 10) dan `10.10.20.254/24` (VLAN 20)
-- Routing antar VLAN dilakukan oleh `R1` lewat Longest Prefix Match terhadap directly-connected routes
-- Tidak ada route ke `192.168.99.0/24` — sengaja untuk menguji **Destination Unreachable**
-
-Contoh pengujian Milestone 2:
+Contoh inspeksi Milestone 0:
 
 ```text
-Magi> load topology_m2.json
-Magi> R1 show ip interface brief        # IP/CIDR per port
-Magi> R1 route                          # Routing table + LPM
-Magi> H1 ping 10.10.10.2 1              # Same-VLAN ping
-Magi> H1 ping 10.10.20.1 1              # Inter-VLAN ping (lewat R1)
-Magi> H1 traceroute 10.10.20.1          # Hop-by-hop: 10.10.10.254 -> 10.10.20.1
-Magi> H1 ping 192.168.99.5 1            # ICMP Destination Unreachable dari R1
-Magi> H1 ping 10.10.20.1 1 1            # TTL=1 -> ICMP Time Exceeded dari R1
-Magi> R1 arp                            # ARP cache router
+Magi> load topologies/topology_m0.json
+Magi> topology
+Magi> save tmp_m0.json
 ```
 
 ## Command yang Tersedia
@@ -142,7 +169,10 @@ Command Layer 4 ke atas (TCP/UDP) dan aplikasi (HTTP/DHCP/DNS) belum menjadi tar
 |-- Makefile
 |-- README.md
 |-- topology.json
-|-- topology_m2.json
+|-- topologies/
+|   |-- topology_m0.json
+|   |-- topology_m1.json
+|   `-- topology_m2.json
 |-- include/
 |   |-- cli.hpp
 |   |-- core/
@@ -196,16 +226,16 @@ Command Layer 4 ke atas (TCP/UDP) dan aplikasi (HTTP/DHCP/DNS) belum menjadi tar
 ## Pembagian Tugas
 
 ### Milestone 0 / 1
-| Anggota | NIM | Bagian |
-|---------|-----|--------|
+| Anggota | NIM | Tanggung Jawab |
+|---------|-----|----------------|
 | Tengku Naufal Saqib | 13524012 | CLI dan Integrasi |
 | Yusuf Faishal Listyardi | 13524014 | Interface, Link, Host |
 | A. Fawwaz Azam Wicaksono | 13524070 | Node dan Switch |
 | Fayyaz Akmal Lauda | 13524076 | Packet, Ethernet, ARP |
 
 ### Milestone 2
-| Anggota | NIM | Fokus L3 |
-|---------|-----|----------|
+| Anggota | NIM | Tanggung Jawab |
+|---------|-----|----------------|
 | Tengku Naufal Saqib | 13524012 | CLI L3 (`ping`, `traceroute`, `route`, `show ip interface brief`) & integrasi end-to-end + topology M2 loader/saver |
 | Yusuf Faishal Listyardi | 13524014 | Ekstensi Host ke L3 (IP send via gateway, ICMP echo handler, traceroute probe, RTT) |
 | A. Fawwaz Azam Wicaksono | 13524070 | Entitas `Router` + Routing Table + Longest Prefix Match + Inter-VLAN routing via trunk |
