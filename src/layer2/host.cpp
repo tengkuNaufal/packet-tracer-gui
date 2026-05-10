@@ -3,10 +3,13 @@
 #include "core/interface.hpp"
 #include "layer2/arp.hpp"
 #include "layer2/ethernet.hpp"
+#include "layer3/icmp.hpp"
+#include "layer3/ipv4.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdint>
 #include <iostream>
 #include <ostream>
 #include <sstream>
@@ -72,6 +75,29 @@ std::uint32_t prefixMask(int prefixLen) {
     }
 
     return 0xFFFFFFFFu << (32 - prefixLen);
+}
+
+ByteBuffer makePingPayload() {
+    ByteBuffer payload(32);
+    const std::string pattern = "MAGI-PING";
+    for (std::size_t i = 0; i < payload.size(); ++i) {
+        payload[i] = static_cast<std::uint8_t>(pattern[i % pattern.size()]);
+    }
+    return payload;
+}
+
+std::string icmpTypeName(IcmpObservationType type) {
+    switch (type) {
+        case IcmpObservationType::EchoReply:
+            return "Echo Reply";
+        case IcmpObservationType::TimeExceeded:
+            return "Time Exceeded";
+        case IcmpObservationType::DestinationUnreachable:
+            return "Destination Unreachable";
+        case IcmpObservationType::None:
+            break;
+    }
+    return "None";
 }
 
 } // namespace
@@ -250,6 +276,37 @@ void Host::sendLayer3Packet(const std::string& targetIp, const ByteBuffer& l3Byt
     sendEthernetFrame(dstMac, kEtherTypeIPv4, l3Bytes);
 }
 
+void Host::sendIcmpEchoRequest(const std::string& targetIp,
+                               std::uint8_t ttl,
+                               std::uint16_t sequenceNumber) {
+    if (ipAddress_.empty()) {
+        throw std::runtime_error("Host " + name() + " has no IP address");
+    }
+
+    std::string cleanTargetIp = stripCidr(targetIp);
+    ICMPMessage icmp = ICMPMessage::echoRequest(
+        0x4D47,
+        sequenceNumber,
+        makePingPayload());
+
+    IPv4Packet packet(getIP(),
+                      cleanTargetIp,
+                      kIPProtocolICMP,
+                      icmp.toBytes(),
+                      ttl);
+
+    std::cout << "[" << name() << "] Kirim ICMP Echo Request ke "
+              << cleanTargetIp << " TTL=" << static_cast<int>(ttl)
+              << " seq=" << sequenceNumber << "\n";
+
+    if (cleanTargetIp == getIP()) {
+        handleIPv4(packet.toBytes());
+        return;
+    }
+
+    sendLayer3Packet(cleanTargetIp, packet.toBytes());
+}
+
 void Host::sendEthernetFrame(const std::string& dstMac,
                              std::uint16_t etherType,
                              const ByteBuffer& payload) {
@@ -260,6 +317,19 @@ void Host::sendEthernetFrame(const std::string& dstMac,
 
     EthernetFrame frame(dstMac, getMAC(), etherType, payload);
     iface->send(frame.toBytes());
+}
+
+void Host::clearLastIcmpObservation() {
+    hasLastIcmpObservation_ = false;
+    lastIcmpObservation_ = IcmpObservation{};
+}
+
+bool Host::hasLastIcmpObservation() const {
+    return hasLastIcmpObservation_;
+}
+
+const IcmpObservation& Host::lastIcmpObservation() const {
+    return lastIcmpObservation_;
 }
 
 void Host::handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) {
@@ -288,7 +358,8 @@ void Host::handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes)
     if (frame.etherType == kEtherTypeIPv4) {
         std::cout << "[" << name() << "] Terima IPv4 frame dari "
                   << frame.srcMac << " (" << frame.payload.size()
-                  << " byte payload). Layer 3 handler hadir di Milestone 2.\n";
+                  << " byte payload)\n";
+        handleIPv4(frame.payload);
         return;
     }
 
@@ -332,6 +403,121 @@ void Host::handleARP(const ByteBuffer& payload) {
         sendEthernetFrame(packet.senderMac, kEtherTypeARP, reply.toBytes());
         return;
     }
+}
+
+void Host::handleIPv4(const ByteBuffer& payload) {
+    IPv4Packet packet;
+    try {
+        packet.fromBytes(payload);
+    } catch (const std::exception& e) {
+        std::cout << "[" << name() << "] dropped invalid IPv4 packet: "
+                  << e.what() << "\n";
+        return;
+    }
+
+    std::cout << "[" << name() << "] IPv4 "
+              << packet.sourceIp << " -> " << packet.destinationIp
+              << " TTL=" << static_cast<int>(packet.ttl) << "\n";
+
+    if (!packet.hasValidChecksum()) {
+        std::cout << "[" << name() << "] Drop IPv4: checksum tidak valid\n";
+        return;
+    }
+
+    if (stripCidr(packet.destinationIp) != getIP()) {
+        std::cout << "[" << name() << "] Drop IPv4: destination "
+                  << packet.destinationIp << " bukan IP host ini\n";
+        return;
+    }
+
+    if (packet.protocol != kIPProtocolICMP) {
+        std::cout << "[" << name() << "] Drop IPv4: protocol "
+                  << static_cast<int>(packet.protocol)
+                  << " belum didukung host\n";
+        return;
+    }
+
+    handleICMP(packet);
+}
+
+void Host::handleICMP(const IPv4Packet& packet) {
+    ICMPMessage icmp;
+    try {
+        icmp.fromBytes(packet.payload);
+    } catch (const std::exception& e) {
+        std::cout << "[" << name() << "] dropped invalid ICMP message: "
+                  << e.what() << "\n";
+        return;
+    }
+
+    if (!icmp.hasValidChecksum()) {
+        std::cout << "[" << name() << "] Drop ICMP: checksum tidak valid\n";
+        return;
+    }
+
+    if (icmp.isEchoRequest()) {
+        std::cout << "[" << name() << "] ICMP Echo Request diterima dari "
+                  << packet.sourceIp << ", kirim Echo Reply\n";
+
+        ICMPMessage reply = ICMPMessage::echoReply(icmp);
+        IPv4Packet ipReply(getIP(),
+                           IPv4Packet::stripCidr(packet.sourceIp),
+                           kIPProtocolICMP,
+                           reply.toBytes(),
+                           64);
+        sendLayer3Packet(packet.sourceIp, ipReply.toBytes());
+        return;
+    }
+
+    if (icmp.isEchoReply()) {
+        IcmpObservation observation;
+        observation.type = IcmpObservationType::EchoReply;
+        observation.sourceIp = IPv4Packet::stripCidr(packet.sourceIp);
+        observation.destinationIp = IPv4Packet::stripCidr(packet.destinationIp);
+        observation.ttl = packet.ttl;
+        observation.code = icmp.code;
+        observation.sequenceNumber = icmp.sequenceNumber;
+        observation.payloadBytes = icmp.payload.size();
+        observation.message = "Reply from " + observation.sourceIp;
+        recordIcmpObservation(std::move(observation));
+
+        std::cout << "[" << name() << "] ICMP Echo Reply diterima dari "
+                  << packet.sourceIp << " seq=" << icmp.sequenceNumber
+                  << "\n";
+        return;
+    }
+
+    if (icmp.messageType == ICMPType::TimeExceeded ||
+        icmp.messageType == ICMPType::DestinationUnreachable) {
+        IcmpObservation observation;
+        observation.type = (icmp.messageType == ICMPType::TimeExceeded)
+            ? IcmpObservationType::TimeExceeded
+            : IcmpObservationType::DestinationUnreachable;
+        observation.sourceIp = IPv4Packet::stripCidr(packet.sourceIp);
+        observation.destinationIp = IPv4Packet::stripCidr(packet.destinationIp);
+        observation.ttl = packet.ttl;
+        observation.code = icmp.code;
+        observation.sequenceNumber = icmp.sequenceNumber;
+        observation.payloadBytes = icmp.payload.size();
+        observation.message = icmpTypeName(observation.type) +
+                              " from " + observation.sourceIp;
+        recordIcmpObservation(std::move(observation));
+
+        std::cout << "[" << name() << "] ICMP "
+                  << lastIcmpObservation_.message
+                  << " code=" << static_cast<int>(icmp.code) << "\n";
+        return;
+    }
+
+    std::cout << "[" << name() << "] Drop ICMP: type "
+              << static_cast<int>(icmp.messageType)
+              << " belum didukung\n";
+}
+
+void Host::recordIcmpObservation(IcmpObservation observation) {
+    lastIcmpObservation_ = std::move(observation);
+    hasLastIcmpObservation_ =
+        lastIcmpObservation_.type != IcmpObservationType::None;
 }
 
 } // namespace magi
