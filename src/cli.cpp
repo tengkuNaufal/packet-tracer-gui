@@ -8,6 +8,7 @@
 #include "layer2/switch.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -20,7 +21,7 @@ namespace magi {
 namespace {
 
 constexpr const char* kDefaultTopologyFile = "topology.json";
-constexpr const char* kVersionString       = "Magi System CLI v0.1.0 (Milestone 1)";
+constexpr const char* kVersionString       = "Magi System CLI v0.2.0 (Milestone 2)";
 
 std::vector<std::string> tokenize(const std::string& line) {
     std::vector<std::string> tokens;
@@ -63,6 +64,20 @@ std::string joinTokens(const std::vector<std::string>& tokens, std::size_t from)
         oss << tokens[i];
     }
     return oss.str();
+}
+
+const char* icmpObservationLabel(IcmpObservationType type) {
+    switch (type) {
+        case IcmpObservationType::EchoReply:
+            return "Echo Reply";
+        case IcmpObservationType::TimeExceeded:
+            return "Time Exceeded";
+        case IcmpObservationType::DestinationUnreachable:
+            return "Destination Unreachable";
+        case IcmpObservationType::None:
+            break;
+    }
+    return "None";
 }
 
 } // namespace
@@ -143,7 +158,8 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <host> arp                               show ARP cache\n"
                 "  <host> arp -d                            clear ARP cache\n"
                 "  <host> arping <ip>                       send ARP request only\n"
-                "  <host> ping <ip>                         resolve next hop and (M1) trigger ARP\n"
+                "  <host> ping <ip>                         send ICMP Echo Request\n"
+                "  <host> traceroute <ip>                   trace route with increasing TTL\n"
                 "  <host> show interface                    show host interface info\n";
             return;
         }
@@ -183,8 +199,11 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  help [host|switch|router]                topic-specific help\n"
         "  exit | quit\n"
         "\n"
-        "Layer 2 testing (Milestone 1):\n"
-        "  <host> ping <ip>            triggers ARP resolution & queues frame\n"
+        "Layer 3 testing (Milestone 2):\n"
+        "  <host> ping <ip>            send ICMP Echo Request\n"
+        "  <host> traceroute <ip>      trace route hop-by-hop via ICMP TTL probes\n"
+        "\n"
+        "Layer 2 inspection:\n"
         "  <host> arping <ip>          send ARP request only\n"
         "  <host> arp [-d]             show or clear ARP cache\n"
         "  <host> ipconfig [<ip/cidr> [gateway]]    show or set IP\n"
@@ -426,17 +445,13 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
         const std::string& target = tokens[2];
 
         std::cout << "\n=== [" << host->name() << "] PING " << target
-                  << " (Milestone 1: ARP resolution + L2 frame; ICMP di Milestone 2) ===\n";
+                  << " (ICMP Echo Request) ===\n";
 
-        const ByteBuffer placeholder = {
-            0x08, 0x00, 'M', 'A', 'G', 'I', '-', 'P', 'I', 'N', 'G'
-        };
-
-        bool wasResolved = host->hasArpEntry(target);
+        host->clearLastIcmpObservation();
         auto t0 = std::chrono::steady_clock::now();
         bool ok = true;
         try {
-            host->sendLayer3Packet(target, placeholder);
+            host->sendIcmpEchoRequest(target, 64, 1);
         } catch (const std::exception& e) {
             std::cout << "[" << host->name() << "] ping gagal: " << e.what() << '\n';
             ok = false;
@@ -445,17 +460,86 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
 
         if (ok) {
             auto rtt = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            std::string mac = host->lookupArp(target);
             std::cout << "--- Hasil ping " << target << " ---\n";
-            if (mac.empty()) {
-                std::cout << "  Status      : ARP belum terselesaikan (target tidak merespons)\n";
+            if (!host->hasLastIcmpObservation()) {
+                std::cout << "Request timed out.\n";
             } else {
-                std::cout << "  Status      : ARP " << (wasResolved ? "cache hit" : "resolved")
-                          << ", L2 frame terkirim\n";
-                std::cout << "  Target MAC  : " << mac << "\n";
+                const IcmpObservation& obs = host->lastIcmpObservation();
+                if (obs.type == IcmpObservationType::EchoReply) {
+                    std::cout << "Reply from " << obs.sourceIp
+                              << ": bytes=" << obs.payloadBytes
+                              << " time=" << rtt << "ms"
+                              << " TTL=" << static_cast<int>(obs.ttl) << "\n";
+                } else if (obs.type == IcmpObservationType::TimeExceeded) {
+                    std::cout << "TTL expired in transit from " << obs.sourceIp
+                              << " time=" << rtt << "ms\n";
+                } else if (obs.type == IcmpObservationType::DestinationUnreachable) {
+                    std::cout << "Destination unreachable from " << obs.sourceIp
+                              << " code=" << static_cast<int>(obs.code)
+                              << " time=" << rtt << "ms\n";
+                } else {
+                    std::cout << "Unhandled ICMP observation: "
+                              << icmpObservationLabel(obs.type) << "\n";
+                }
             }
-            std::cout << "  Pseudo-RTT  : " << rtt << " ms (akumulasi propagation delay)\n";
-            std::cout << "  Catatan     : ICMP Echo Reply riil tersedia di Milestone 2.\n";
+        }
+        std::cout << std::flush;
+        return;
+    }
+
+    if (action == "traceroute") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name() << " traceroute <ip>\n";
+            return;
+        }
+
+        const std::string& target = tokens[2];
+        constexpr int kMaxHops = 30;
+
+        std::cout << "\n=== [" << host->name() << "] TRACEROUTE "
+                  << target << " (max " << kMaxHops << " hops) ===\n";
+
+        for (int ttl = 1; ttl <= kMaxHops; ++ttl) {
+            host->clearLastIcmpObservation();
+            auto t0 = std::chrono::steady_clock::now();
+            bool ok = true;
+            try {
+                host->sendIcmpEchoRequest(target,
+                                          static_cast<std::uint8_t>(ttl),
+                                          static_cast<std::uint16_t>(ttl));
+            } catch (const std::exception& e) {
+                std::cout << std::setw(2) << ttl
+                          << "  error: " << e.what() << "\n";
+                ok = false;
+            }
+            auto t1 = std::chrono::steady_clock::now();
+
+            if (!ok) {
+                return;
+            }
+
+            auto rtt = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            if (!host->hasLastIcmpObservation()) {
+                std::cout << std::setw(2) << ttl
+                          << "  *  Request timed out.\n";
+                continue;
+            }
+
+            const IcmpObservation& obs = host->lastIcmpObservation();
+            std::cout << std::setw(2) << ttl << "  "
+                      << std::setw(16) << obs.sourceIp
+                      << "  " << rtt << "ms"
+                      << "  " << icmpObservationLabel(obs.type);
+
+            if (obs.type == IcmpObservationType::DestinationUnreachable) {
+                std::cout << " code=" << static_cast<int>(obs.code);
+            }
+            std::cout << "\n";
+
+            if (obs.type == IcmpObservationType::EchoReply ||
+                obs.type == IcmpObservationType::DestinationUnreachable) {
+                break;
+            }
         }
         std::cout << std::flush;
         return;
