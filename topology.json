@@ -2,58 +2,53 @@
   "hosts": [
     {
       "name": "H1",
-      "ip_address": "10.0.0.1/24",
-      "default_gateway": "10.0.0.254"
+      "ip_address": "10.10.10.1/24",
+      "default_gateway": "10.10.10.254"
     },
     {
       "name": "H2",
-      "ip_address": "10.0.0.2/24",
-      "default_gateway": "10.0.0.254"
+      "ip_address": "10.10.10.2/24",
+      "default_gateway": "10.10.10.254"
     },
     {
       "name": "H3",
-      "ip_address": "10.0.0.3/24",
-      "default_gateway": "10.0.0.254"
+      "ip_address": "10.10.20.1/24",
+      "default_gateway": "10.10.20.254"
     },
     {
       "name": "H4",
-      "ip_address": "10.0.0.4/24",
-      "default_gateway": "10.0.0.254"
-    },
-    {
-      "name": "H5",
-      "ip_address": "10.0.0.5/24",
-      "default_gateway": "10.0.0.254"
+      "ip_address": "10.10.20.2/24",
+      "default_gateway": "10.10.20.254"
     }
   ],
   "switches": [
     {
       "name": "SW1",
-      "num_ports": 24,
+      "num_ports": 8,
       "vlans": [
         { "port": 1, "mode": "access", "vlan_id": 10 },
         { "port": 2, "mode": "access", "vlan_id": 10 },
-        { "port": 3, "mode": "access", "vlan_id": 10 },
-        { "port": 4, "mode": "trunk" }
-      ]
-    },
-    {
-      "name": "SW2",
-      "num_ports": 24,
-      "vlans": [
-        { "port": 1, "mode": "trunk" },
-        { "port": 2, "mode": "access", "vlan_id": 10 },
-        { "port": 3, "mode": "access", "vlan_id": 10 }
+        { "port": 3, "mode": "access", "vlan_id": 20 },
+        { "port": 4, "mode": "access", "vlan_id": 20 },
+        { "port": 8, "mode": "trunk" }
       ]
     }
   ],
-  "routers": [],
+  "routers": [
+    {
+      "name": "R1",
+      "interfaces": [
+        { "port": 1, "ip_address": "10.10.10.254/24", "vlan_id": 10 },
+        { "port": 1, "ip_address": "10.10.20.254/24", "vlan_id": 20 }
+      ],
+      "routing_table": []
+    }
+  ],
   "links": [
-    { "endpoints": ["H1", "SW1:1"], "delay": 5 },
-    { "endpoints": ["H2", "SW1:2"], "delay": 10 },
-    { "endpoints": ["H3", "SW1:3"], "delay": 15 },
-    { "endpoints": ["SW1:4", "SW2:1"], "delay": 20 },
-    { "endpoints": ["H4", "SW2:2"], "delay": 10 },
-    { "endpoints": ["H5", "SW2:3"], "delay": 5 }
+    { "endpoints": ["H1", "SW1:1"], "delay": 2 },
+    { "endpoints": ["H2", "SW1:2"], "delay": 2 },
+    { "endpoints": ["H3", "SW1:3"], "delay": 2 },
+    { "endpoints": ["H4", "SW1:4"], "delay": 2 },
+    { "endpoints": ["SW1:8", "R1:1"], "delay": 5 }
   ]
 }

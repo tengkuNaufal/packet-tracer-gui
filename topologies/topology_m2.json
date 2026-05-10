@@ -1,0 +1,54 @@
+{
+  "hosts": [
+    {
+      "name": "H1",
+      "ip_address": "10.10.10.1/24",
+      "default_gateway": "10.10.10.254"
+    },
+    {
+      "name": "H2",
+      "ip_address": "10.10.10.2/24",
+      "default_gateway": "10.10.10.254"
+    },
+    {
+      "name": "H3",
+      "ip_address": "10.10.20.1/24",
+      "default_gateway": "10.10.20.254"
+    },
+    {
+      "name": "H4",
+      "ip_address": "10.10.20.2/24",
+      "default_gateway": "10.10.20.254"
+    }
+  ],
+  "switches": [
+    {
+      "name": "SW1",
+      "num_ports": 8,
+      "vlans": [
+        { "port": 1, "mode": "access", "vlan_id": 10 },
+        { "port": 2, "mode": "access", "vlan_id": 10 },
+        { "port": 3, "mode": "access", "vlan_id": 20 },
+        { "port": 4, "mode": "access", "vlan_id": 20 },
+        { "port": 8, "mode": "trunk" }
+      ]
+    }
+  ],
+  "routers": [
+    {
+      "name": "R1",
+      "interfaces": [
+        { "port": 1, "ip_address": "10.10.10.254/24", "vlan_id": 10 },
+        { "port": 1, "ip_address": "10.10.20.254/24", "vlan_id": 20 }
+      ],
+      "routing_table": []
+    }
+  ],
+  "links": [
+    { "endpoints": ["H1", "SW1:1"], "delay": 2 },
+    { "endpoints": ["H2", "SW1:2"], "delay": 2 },
+    { "endpoints": ["H3", "SW1:3"], "delay": 2 },
+    { "endpoints": ["H4", "SW1:4"], "delay": 2 },
+    { "endpoints": ["SW1:8", "R1:1"], "delay": 5 }
+  ]
+}
