@@ -4,6 +4,7 @@
 #include "layer4/receive_buffer.hpp"
 #include "layer4/tcp.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
@@ -13,17 +14,8 @@
 namespace magi {
 
 enum class TCPState {
-    Closed,
-    Listen,
-    SynSent,
-    SynReceived,
-    Established,
-    FinWait1,
-    FinWait2,
-    CloseWait,
-    Closing,
-    LastAck,
-    TimeWait
+    Closed, Listen, SynSent, SynReceived, Established,
+    FinWait1, FinWait2, CloseWait, Closing, LastAck, TimeWait
 };
 
 struct TCPEndpoint {
@@ -36,10 +28,10 @@ struct TCPFourTuple {
     TCPEndpoint remote;
 };
 
-using TCPSegmentSender = std::function<void(const TCPSegment& segment,
-                                            const TCPEndpoint& local,
-                                            const TCPEndpoint& remote)>;
-using TCPLogger = std::function<void(const std::string& message)>;
+using TCPSegmentSender = std::function<void(const TCPSegment&,
+                                            const TCPEndpoint&,
+                                            const TCPEndpoint&)>;
+using TCPLogger = std::function<void(const std::string&)>;
 
 class TCPSocket {
 public:
@@ -84,12 +76,16 @@ private:
     std::uint32_t expectedAck_ = 0;
     ReceiveBuffer receiveBuffer_;
     std::vector<ByteBuffer> pendingApplicationData_;
+    ByteBuffer applicationReceiveBuffer_;
     TCPSegmentSender sender_;
     TCPLogger logger_;
 
     void transitionTo(TCPState nextState);
     void emitSegment(std::uint8_t flags, const ByteBuffer& payload = {});
     bool canSendApplicationData() const;
+    void flushPendingApplicationData();
+    void appendReceivedData(ByteBuffer data);
+    void log(const std::string& message) const;
 };
 
 } // namespace magi
