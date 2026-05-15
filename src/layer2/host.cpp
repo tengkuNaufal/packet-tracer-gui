@@ -796,18 +796,42 @@ void Host::handleTCP(const IPv4Packet& packet) {
         TCPEndpoint{IPv4Packet::stripCidr(packet.sourceIp), segment.sourcePort}
     };
 
-    TcpSocketEntry* entry = findTcpSocket(tuple);
+    std::string exactKey = tcpSocketKey(tuple.local.ipAddress,
+                                        tuple.local.port,
+                                        tuple.remote.ipAddress,
+                                        tuple.remote.port);
+    auto exact = tcpSockets_.find(exactKey);
+    TcpSocketEntry* entry = exact == tcpSockets_.end() ? nullptr : &exact->second;
+
+    if (entry == nullptr) {
+        std::string listenerKey = tcpSocketKey(tuple.local.ipAddress,
+                                               tuple.local.port,
+                                               "",
+                                               0);
+        auto listener = tcpSockets_.find(listenerKey);
+        if (listener != tcpSockets_.end() &&
+            listener->second.listener &&
+            segment.hasFlag(kTCPFlagSYN)) {
+            auto childSocket = makeTcpSocket(tuple.local);
+            childSocket->bind(tuple.local.ipAddress, tuple.local.port);
+            childSocket->listen();
+            childSocket->setRemoteEndpoint(tuple.remote);
+
+            TcpSocketEntry child;
+            child.tuple = tuple;
+            child.listener = false;
+            child.socket = std::move(childSocket);
+            auto inserted = tcpSockets_.emplace(exactKey, std::move(child));
+            entry = &inserted.first->second;
+        }
+    }
+
     if (entry == nullptr || entry->socket == nullptr) {
         std::cout << "[" << name() << ":TCP] drop segment: no socket for "
                   << tuple.local.ipAddress << ":" << tuple.local.port
                   << " <- " << tuple.remote.ipAddress << ":"
                   << tuple.remote.port << "\n";
         return;
-    }
-
-    if (entry->listener && entry->tuple.remote.ipAddress.empty()) {
-        entry->tuple.remote = tuple.remote;
-        entry->socket->setRemoteEndpoint(tuple.remote);
     }
 
     std::cout << "[" << name() << ":TCP] Terima segment "
@@ -839,7 +863,8 @@ std::uint16_t Host::allocateEphemeralPort() {
             ++nextEphemeralPort_;
         }
 
-        if (udpSockets_.count(candidate) == 0) {
+        if (udpSockets_.count(candidate) == 0 &&
+            !isTcpLocalPortInUse(candidate)) {
             return candidate;
         }
     }
@@ -944,6 +969,15 @@ void Host::sendTcpSegment(const TCPSegment& segment,
               << " flags=0x" << std::hex << static_cast<int>(outgoing.flags)
               << std::dec << " bytes=" << outgoing.payload.size() << "\n";
     sendLayer3Packet(remote.ipAddress, packet.toBytes());
+}
+
+bool Host::isTcpLocalPortInUse(std::uint16_t port) const {
+    for (const auto& item : tcpSockets_) {
+        if (item.second.tuple.local.port == port) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool Host::isValidPort(std::uint16_t port) {

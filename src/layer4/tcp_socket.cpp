@@ -154,11 +154,11 @@ bool TCPSocket::send(ByteBuffer payload) {
 
 void TCPSocket::close() {
     if (state_ == TCPState::Established) {
-        emitSegment(kTCPFlagACK | kTCPFlagFIN);
         transitionTo(TCPState::FinWait1);
-    } else if (state_ == TCPState::CloseWait) {
         emitSegment(kTCPFlagACK | kTCPFlagFIN);
+    } else if (state_ == TCPState::CloseWait) {
         transitionTo(TCPState::LastAck);
+        emitSegment(kTCPFlagACK | kTCPFlagFIN);
     } else if (state_ == TCPState::Listen || state_ == TCPState::SynSent || state_ == TCPState::SynReceived) {
         transitionTo(TCPState::Closed);
     }
@@ -191,8 +191,8 @@ void TCPSocket::handleIncomingSegment(const TCPSegment& segment) {
             sequenceNumber_ = generateInitialSequenceNumber();
             acknowledgementNumber_ = segment.sequenceNumber + 1;
             receiveBuffer_.setNextExpectedSequence(acknowledgementNumber_);
-            emitSegment(kTCPFlagSYN | kTCPFlagACK);
             transitionTo(TCPState::SynReceived);
+            emitSegment(kTCPFlagSYN | kTCPFlagACK);
             return;
 
         case TCPState::SynSent:
@@ -361,10 +361,10 @@ void TCPSocket::emitSegment(std::uint8_t flags, const ByteBuffer& payload) {
          << " bytes=" << segment.payload.size();
     log(sent.str());
 
-    if (sender_) sender_(segment, localEndpoint_, remoteEndpoint_);
-
     sequenceNumber_ += seqLen(segment);
     expectedAck_ = sequenceNumber_;
+
+    if (sender_) sender_(segment, localEndpoint_, remoteEndpoint_);
 }
 
 bool TCPSocket::canSendApplicationData() const {

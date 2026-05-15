@@ -131,6 +131,7 @@ private:
     void sendTcpSegment(const TCPSegment& segment,
                         const TCPEndpoint& local,
                         const TCPEndpoint& remote);
+    bool isTcpLocalPortInUse(std::uint16_t port) const;
     static bool isValidPort(std::uint16_t port);
     static std::string udpSocketKey(std::uint16_t port);
     static std::string tcpSocketKey(const std::string& localIp,
