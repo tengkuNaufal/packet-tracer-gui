@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <deque>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -66,6 +67,12 @@ public:
     void sendIcmpEchoRequest(const std::string& targetIp,
                              std::uint8_t ttl,
                              std::uint16_t sequenceNumber);
+    bool udpListen(std::uint16_t port);
+    std::uint16_t udpSend(const std::string& destinationIp,
+                          std::uint16_t destinationPort,
+                          ByteBuffer payload,
+                          std::uint16_t sourcePort = 0);
+    ByteBuffer udpRead(std::uint16_t port);
     void sendEthernetFrame(const std::string& dstMac,
                            std::uint16_t etherType,
                            const ByteBuffer& payload);
@@ -81,13 +88,18 @@ private:
     std::string defaultGateway_;
     std::unordered_map<std::string, ARPCacheEntry> arpCache_;
     std::unordered_map<std::string, std::vector<ByteBuffer>> arpQueue_;
+    std::unordered_map<std::uint16_t, std::deque<ByteBuffer>> udpReceiveBuffers_;
+    std::uint16_t nextEphemeralPort_ = 49152;
     bool hasLastIcmpObservation_ = false;
     IcmpObservation lastIcmpObservation_;
 
     void handleARP(const ByteBuffer& payload);
     void handleIPv4(const ByteBuffer& payload);
     void handleICMP(const class IPv4Packet& packet);
+    void handleUDP(const class IPv4Packet& packet);
     void recordIcmpObservation(IcmpObservation observation);
+    std::uint16_t allocateEphemeralPort();
+    static bool isValidPort(std::uint16_t port);
 };
 
 } // namespace magi

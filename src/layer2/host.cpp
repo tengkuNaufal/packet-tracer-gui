@@ -5,6 +5,7 @@
 #include "layer2/ethernet.hpp"
 #include "layer3/icmp.hpp"
 #include "layer3/ipv4.hpp"
+#include "layer4/udp.hpp"
 
 #include <algorithm>
 #include <array>
@@ -307,6 +308,74 @@ void Host::sendIcmpEchoRequest(const std::string& targetIp,
     sendLayer3Packet(cleanTargetIp, packet.toBytes());
 }
 
+bool Host::udpListen(std::uint16_t port) {
+    if (!isValidPort(port)) {
+        std::cout << "[" << name() << ":UDP] listen gagal: port tidak valid\n";
+        return false;
+    }
+
+    auto result = udpReceiveBuffers_.emplace(port, std::deque<ByteBuffer>{});
+    if (!result.second) {
+        std::cout << "[" << name() << ":UDP] port " << port
+                  << " sudah listening\n";
+        return false;
+    }
+
+    std::cout << "[" << name() << ":UDP] Listening on "
+              << getIP() << ":" << port << "\n";
+    return true;
+}
+
+std::uint16_t Host::udpSend(const std::string& destinationIp,
+                            std::uint16_t destinationPort,
+                            ByteBuffer payload,
+                            std::uint16_t sourcePort) {
+    if (ipAddress_.empty()) {
+        throw std::runtime_error("Host " + name() + " has no IP address");
+    }
+    if (!isValidPort(destinationPort)) {
+        throw std::invalid_argument("UDP destination port must be non-zero");
+    }
+
+    if (sourcePort == 0) {
+        sourcePort = allocateEphemeralPort();
+        udpReceiveBuffers_.emplace(sourcePort, std::deque<ByteBuffer>{});
+    } else if (!isValidPort(sourcePort)) {
+        throw std::invalid_argument("UDP source port must be non-zero");
+    } else {
+        udpReceiveBuffers_.emplace(sourcePort, std::deque<ByteBuffer>{});
+    }
+
+    std::string cleanDestinationIp = stripCidr(destinationIp);
+    UDPDatagram datagram(sourcePort, destinationPort, std::move(payload));
+    datagram.recomputeChecksum(getIP(), cleanDestinationIp);
+
+    IPv4Packet packet(getIP(),
+                      cleanDestinationIp,
+                      kIPProtocolUDP,
+                      datagram.toBytes(),
+                      64);
+
+    std::cout << "[" << name() << ":UDP] Kirim datagram "
+              << getIP() << ":" << sourcePort
+              << " -> " << cleanDestinationIp << ":" << destinationPort
+              << " bytes=" << datagram.payload.size() << "\n";
+
+    sendLayer3Packet(cleanDestinationIp, packet.toBytes());
+    return sourcePort;
+}
+
+ByteBuffer Host::udpRead(std::uint16_t port) {
+    auto found = udpReceiveBuffers_.find(port);
+    if (found == udpReceiveBuffers_.end() || found->second.empty()) {
+        return {};
+    }
+
+    ByteBuffer payload = std::move(found->second.front());
+    found->second.pop_front();
+    return payload;
+}
+
 void Host::sendEthernetFrame(const std::string& dstMac,
                              std::uint16_t etherType,
                              const ByteBuffer& payload) {
@@ -430,14 +499,19 @@ void Host::handleIPv4(const ByteBuffer& payload) {
         return;
     }
 
-    if (packet.protocol != kIPProtocolICMP) {
-        std::cout << "[" << name() << "] Drop IPv4: protocol "
-                  << static_cast<int>(packet.protocol)
-                  << " belum didukung host\n";
+    if (packet.protocol == kIPProtocolICMP) {
+        handleICMP(packet);
         return;
     }
 
-    handleICMP(packet);
+    if (packet.protocol == kIPProtocolUDP) {
+        handleUDP(packet);
+        return;
+    }
+
+    std::cout << "[" << name() << "] Drop IPv4: protocol "
+              << static_cast<int>(packet.protocol)
+              << " belum didukung host\n";
 }
 
 void Host::handleICMP(const IPv4Packet& packet) {
@@ -514,10 +588,71 @@ void Host::handleICMP(const IPv4Packet& packet) {
               << " belum didukung\n";
 }
 
+void Host::handleUDP(const IPv4Packet& packet) {
+    UDPDatagram datagram;
+    try {
+        datagram.fromBytes(packet.payload);
+    } catch (const std::exception& e) {
+        std::cout << "[" << name() << ":UDP] drop datagram invalid: "
+                  << e.what() << "\n";
+        return;
+    }
+
+    if (datagram.length != datagram.datagramLengthBytes()) {
+        std::cout << "[" << name() << ":UDP] drop datagram: length field "
+                  << datagram.length << " tidak cocok dengan ukuran "
+                  << datagram.datagramLengthBytes() << "\n";
+        return;
+    }
+
+    if (!datagram.hasValidChecksum(packet.sourceIp, packet.destinationIp)) {
+        std::cout << "[" << name() << ":UDP] drop datagram: checksum tidak valid\n";
+        return;
+    }
+
+    auto listener = udpReceiveBuffers_.find(datagram.destinationPort);
+    if (listener == udpReceiveBuffers_.end()) {
+        return;
+    }
+
+    listener->second.push_back(datagram.payload);
+    std::cout << "[" << name() << ":UDP] Terima datagram "
+              << packet.sourceIp << ":" << datagram.sourcePort
+              << " -> " << getIP() << ":" << datagram.destinationPort
+              << " bytes=" << datagram.payload.size() << "\n";
+}
+
 void Host::recordIcmpObservation(IcmpObservation observation) {
     lastIcmpObservation_ = std::move(observation);
     hasLastIcmpObservation_ =
         lastIcmpObservation_.type != IcmpObservationType::None;
+}
+
+std::uint16_t Host::allocateEphemeralPort() {
+    constexpr std::uint16_t kFirstEphemeralPort = 49152;
+    constexpr std::uint16_t kLastEphemeralPort = 65535;
+    constexpr int kEphemeralPortCount =
+        static_cast<int>(kLastEphemeralPort) -
+        static_cast<int>(kFirstEphemeralPort) + 1;
+
+    for (int attempts = 0; attempts < kEphemeralPortCount; ++attempts) {
+        std::uint16_t candidate = nextEphemeralPort_;
+        if (nextEphemeralPort_ == kLastEphemeralPort) {
+            nextEphemeralPort_ = kFirstEphemeralPort;
+        } else {
+            ++nextEphemeralPort_;
+        }
+
+        if (udpReceiveBuffers_.count(candidate) == 0) {
+            return candidate;
+        }
+    }
+
+    throw std::runtime_error("No UDP ephemeral ports available");
+}
+
+bool Host::isValidPort(std::uint16_t port) {
+    return port != 0;
 }
 
 } // namespace magi
