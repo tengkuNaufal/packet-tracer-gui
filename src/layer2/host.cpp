@@ -5,6 +5,7 @@
 #include "layer2/ethernet.hpp"
 #include "layer3/icmp.hpp"
 #include "layer3/ipv4.hpp"
+#include "layer4/tcp.hpp"
 #include "layer4/udp.hpp"
 
 #include <algorithm>
@@ -379,6 +380,100 @@ ByteBuffer Host::udpRead(std::uint16_t port) {
     return payload;
 }
 
+bool Host::tcpListen(std::uint16_t port) {
+    if (!isValidPort(port)) {
+        std::cout << "[" << name() << ":TCP] listen gagal: port tidak valid\n";
+        return false;
+    }
+
+    std::string key = tcpSocketKey(getIP(), port, "", 0);
+    if (tcpSockets_.count(key) > 0) {
+        std::cout << "[" << name() << ":TCP] port " << port
+                  << " sudah listening\n";
+        return false;
+    }
+
+    TCPEndpoint local{getIP(), port};
+    auto socket = makeTcpSocket(local);
+    socket->bind(local.ipAddress, local.port);
+    socket->listen();
+
+    TcpSocketEntry entry;
+    entry.tuple = TCPFourTuple{local, TCPEndpoint{"", 0}};
+    entry.listener = true;
+    entry.socket = std::move(socket);
+    tcpSockets_.emplace(key, std::move(entry));
+
+    std::cout << "[" << name() << ":TCP] Listening on "
+              << getIP() << ":" << port << "\n";
+    return true;
+}
+
+bool Host::tcpConnect(const std::string& destinationIp, std::uint16_t destinationPort) {
+    if (ipAddress_.empty()) {
+        throw std::runtime_error("Host " + name() + " has no IP address");
+    }
+    if (!isValidPort(destinationPort)) {
+        std::cout << "[" << name() << ":TCP] connect gagal: port tujuan tidak valid\n";
+        return false;
+    }
+
+    std::string cleanDestinationIp = stripCidr(destinationIp);
+    if (findTcpConnection(cleanDestinationIp, destinationPort) != nullptr) {
+        std::cout << "[" << name() << ":TCP] koneksi ke "
+                  << cleanDestinationIp << ":" << destinationPort
+                  << " sudah ada\n";
+        return false;
+    }
+
+    std::uint16_t localPort = allocateEphemeralPort();
+    TCPEndpoint local{getIP(), localPort};
+    TCPEndpoint remote{cleanDestinationIp, destinationPort};
+    auto socket = makeTcpSocket(local);
+    socket->bind(local.ipAddress, local.port);
+    socket->setRemoteEndpoint(remote);
+
+    TcpSocketEntry entry;
+    entry.tuple = TCPFourTuple{local, remote};
+    entry.listener = false;
+    entry.socket = std::move(socket);
+    std::string key = tcpSocketKey(local.ipAddress, local.port,
+                                   remote.ipAddress, remote.port);
+    TCPSocket* rawSocket = entry.socket.get();
+    tcpSockets_.emplace(key, std::move(entry));
+
+    std::cout << "[" << name() << ":TCP] Connect "
+              << local.ipAddress << ":" << local.port
+              << " -> " << remote.ipAddress << ":" << remote.port << "\n";
+    rawSocket->connect(remote.ipAddress, remote.port);
+    return true;
+}
+
+bool Host::tcpSend(const std::string& destinationIp,
+                   std::uint16_t destinationPort,
+                   ByteBuffer payload) {
+    TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
+                                              destinationPort);
+    if (entry == nullptr || entry->socket == nullptr) {
+        std::cout << "[" << name() << ":TCP] send gagal: socket tidak ditemukan\n";
+        return false;
+    }
+
+    return entry->socket->send(std::move(payload));
+}
+
+bool Host::tcpClose(const std::string& destinationIp, std::uint16_t destinationPort) {
+    TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
+                                              destinationPort);
+    if (entry == nullptr || entry->socket == nullptr) {
+        std::cout << "[" << name() << ":TCP] close gagal: socket tidak ditemukan\n";
+        return false;
+    }
+
+    entry->socket->close();
+    return true;
+}
+
 void Host::printSockets(std::ostream& out) const {
     out << "[" << name() << "] Transport sockets\n";
 
@@ -563,6 +658,11 @@ void Host::handleIPv4(const ByteBuffer& payload) {
         return;
     }
 
+    if (packet.protocol == kIPProtocolTCP) {
+        handleTCP(packet);
+        return;
+    }
+
     std::cout << "[" << name() << "] Drop IPv4: protocol "
               << static_cast<int>(packet.protocol)
               << " belum didukung host\n";
@@ -676,6 +776,48 @@ void Host::handleUDP(const IPv4Packet& packet) {
               << " bytes=" << datagram.payload.size() << "\n";
 }
 
+void Host::handleTCP(const IPv4Packet& packet) {
+    TCPSegment segment;
+    try {
+        segment.fromBytes(packet.payload);
+    } catch (const std::exception& e) {
+        std::cout << "[" << name() << ":TCP] drop segment invalid: "
+                  << e.what() << "\n";
+        return;
+    }
+
+    if (!segment.hasValidChecksum(packet.sourceIp, packet.destinationIp)) {
+        std::cout << "[" << name() << ":TCP] drop segment: checksum tidak valid\n";
+        return;
+    }
+
+    TCPFourTuple tuple{
+        TCPEndpoint{IPv4Packet::stripCidr(packet.destinationIp), segment.destinationPort},
+        TCPEndpoint{IPv4Packet::stripCidr(packet.sourceIp), segment.sourcePort}
+    };
+
+    TcpSocketEntry* entry = findTcpSocket(tuple);
+    if (entry == nullptr || entry->socket == nullptr) {
+        std::cout << "[" << name() << ":TCP] drop segment: no socket for "
+                  << tuple.local.ipAddress << ":" << tuple.local.port
+                  << " <- " << tuple.remote.ipAddress << ":"
+                  << tuple.remote.port << "\n";
+        return;
+    }
+
+    if (entry->listener && entry->tuple.remote.ipAddress.empty()) {
+        entry->tuple.remote = tuple.remote;
+        entry->socket->setRemoteEndpoint(tuple.remote);
+    }
+
+    std::cout << "[" << name() << ":TCP] Terima segment "
+              << tuple.remote.ipAddress << ":" << tuple.remote.port
+              << " -> " << tuple.local.ipAddress << ":" << tuple.local.port
+              << " flags=0x" << std::hex << static_cast<int>(segment.flags)
+              << std::dec << " bytes=" << segment.payload.size() << "\n";
+    entry->socket->handleIncomingSegment(segment);
+}
+
 void Host::recordIcmpObservation(IcmpObservation observation) {
     lastIcmpObservation_ = std::move(observation);
     hasLastIcmpObservation_ =
@@ -711,6 +853,97 @@ UdpSocketEntry& Host::ensureUdpSocket(std::uint16_t port, bool listener, bool ep
     entry.listener = entry.listener || listener;
     entry.ephemeral = entry.ephemeral || ephemeral;
     return entry;
+}
+
+std::unique_ptr<TCPSocket> Host::makeTcpSocket(TCPEndpoint localEndpoint) {
+    auto socket = std::make_unique<TCPSocket>(localEndpoint);
+    socket->setSegmentSender(
+        [this](const TCPSegment& segment,
+               const TCPEndpoint& local,
+               const TCPEndpoint& remote) {
+            sendTcpSegment(segment, local, remote);
+        });
+    socket->setLogger(
+        [this, localEndpoint](const std::string& message) {
+            std::cout << "[" << name() << ":TCP "
+                      << localEndpoint.ipAddress << ":"
+                      << localEndpoint.port << "] "
+                      << message << "\n";
+        });
+    return socket;
+}
+
+TcpSocketEntry* Host::findTcpSocket(const TCPFourTuple& tuple) {
+    std::string exactKey = tcpSocketKey(tuple.local.ipAddress,
+                                        tuple.local.port,
+                                        tuple.remote.ipAddress,
+                                        tuple.remote.port);
+    auto exact = tcpSockets_.find(exactKey);
+    if (exact != tcpSockets_.end()) {
+        return &exact->second;
+    }
+
+    std::string listenerKey = tcpSocketKey(tuple.local.ipAddress,
+                                           tuple.local.port,
+                                           "",
+                                           0);
+    auto listener = tcpSockets_.find(listenerKey);
+    if (listener != tcpSockets_.end() && listener->second.listener) {
+        return &listener->second;
+    }
+
+    for (auto& item : tcpSockets_) {
+        if (item.second.socket && item.second.socket->matches(tuple)) {
+            return &item.second;
+        }
+    }
+
+    return nullptr;
+}
+
+const TcpSocketEntry* Host::findTcpSocket(const TCPFourTuple& tuple) const {
+    return const_cast<Host*>(this)->findTcpSocket(tuple);
+}
+
+TcpSocketEntry* Host::findTcpConnection(const std::string& destinationIp,
+                                        std::uint16_t destinationPort) {
+    std::string cleanDestinationIp = stripCidr(destinationIp);
+    for (auto& item : tcpSockets_) {
+        TcpSocketEntry& entry = item.second;
+        if (entry.listener) continue;
+        if (entry.tuple.remote.ipAddress == cleanDestinationIp &&
+            entry.tuple.remote.port == destinationPort) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+void Host::sendTcpSegment(const TCPSegment& segment,
+                          const TCPEndpoint& local,
+                          const TCPEndpoint& remote) {
+    if (remote.ipAddress.empty() || remote.port == 0) {
+        std::cout << "[" << name() << ":TCP] drop outbound segment: remote endpoint kosong\n";
+        return;
+    }
+
+    TCPSegment outgoing = segment;
+    outgoing.sourcePort = local.port;
+    outgoing.destinationPort = remote.port;
+    outgoing.recomputeChecksum(local.ipAddress, remote.ipAddress);
+
+    IPv4Packet packet(local.ipAddress,
+                      remote.ipAddress,
+                      kIPProtocolTCP,
+                      outgoing.toBytes(),
+                      64);
+
+    std::cout << "[" << name() << ":TCP] Kirim segment "
+              << local.ipAddress << ":" << local.port
+              << " -> " << remote.ipAddress << ":" << remote.port
+              << " flags=0x" << std::hex << static_cast<int>(outgoing.flags)
+              << std::dec << " bytes=" << outgoing.payload.size() << "\n";
+    sendLayer3Packet(remote.ipAddress, packet.toBytes());
 }
 
 bool Host::isValidPort(std::uint16_t port) {

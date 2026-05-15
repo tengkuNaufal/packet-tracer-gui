@@ -87,6 +87,12 @@ public:
                           ByteBuffer payload,
                           std::uint16_t sourcePort = 0);
     ByteBuffer udpRead(std::uint16_t port);
+    bool tcpListen(std::uint16_t port);
+    bool tcpConnect(const std::string& destinationIp, std::uint16_t destinationPort);
+    bool tcpSend(const std::string& destinationIp,
+                 std::uint16_t destinationPort,
+                 ByteBuffer payload);
+    bool tcpClose(const std::string& destinationIp, std::uint16_t destinationPort);
     void printSockets(std::ostream& out) const;
     void sendEthernetFrame(const std::string& dstMac,
                            std::uint16_t etherType,
@@ -113,9 +119,18 @@ private:
     void handleIPv4(const ByteBuffer& payload);
     void handleICMP(const class IPv4Packet& packet);
     void handleUDP(const class IPv4Packet& packet);
+    void handleTCP(const class IPv4Packet& packet);
     void recordIcmpObservation(IcmpObservation observation);
     std::uint16_t allocateEphemeralPort();
     UdpSocketEntry& ensureUdpSocket(std::uint16_t port, bool listener, bool ephemeral);
+    std::unique_ptr<TCPSocket> makeTcpSocket(TCPEndpoint localEndpoint);
+    TcpSocketEntry* findTcpSocket(const TCPFourTuple& tuple);
+    const TcpSocketEntry* findTcpSocket(const TCPFourTuple& tuple) const;
+    TcpSocketEntry* findTcpConnection(const std::string& destinationIp,
+                                      std::uint16_t destinationPort);
+    void sendTcpSegment(const TCPSegment& segment,
+                        const TCPEndpoint& local,
+                        const TCPEndpoint& remote);
     static bool isValidPort(std::uint16_t port);
     static std::string udpSocketKey(std::uint16_t port);
     static std::string tcpSocketKey(const std::string& localIp,
