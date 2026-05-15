@@ -11,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <iomanip>
 #include <iostream>
 #include <ostream>
 #include <sstream>
@@ -314,12 +315,14 @@ bool Host::udpListen(std::uint16_t port) {
         return false;
     }
 
-    auto result = udpReceiveBuffers_.emplace(port, std::deque<ByteBuffer>{});
-    if (!result.second) {
+    auto found = udpSockets_.find(port);
+    if (found != udpSockets_.end() && found->second.listener) {
         std::cout << "[" << name() << ":UDP] port " << port
                   << " sudah listening\n";
         return false;
     }
+
+    ensureUdpSocket(port, true, false);
 
     std::cout << "[" << name() << ":UDP] Listening on "
               << getIP() << ":" << port << "\n";
@@ -339,11 +342,11 @@ std::uint16_t Host::udpSend(const std::string& destinationIp,
 
     if (sourcePort == 0) {
         sourcePort = allocateEphemeralPort();
-        udpReceiveBuffers_.emplace(sourcePort, std::deque<ByteBuffer>{});
+        ensureUdpSocket(sourcePort, false, true);
     } else if (!isValidPort(sourcePort)) {
         throw std::invalid_argument("UDP source port must be non-zero");
     } else {
-        udpReceiveBuffers_.emplace(sourcePort, std::deque<ByteBuffer>{});
+        ensureUdpSocket(sourcePort, false, false);
     }
 
     std::string cleanDestinationIp = stripCidr(destinationIp);
@@ -366,14 +369,65 @@ std::uint16_t Host::udpSend(const std::string& destinationIp,
 }
 
 ByteBuffer Host::udpRead(std::uint16_t port) {
-    auto found = udpReceiveBuffers_.find(port);
-    if (found == udpReceiveBuffers_.end() || found->second.empty()) {
+    auto found = udpSockets_.find(port);
+    if (found == udpSockets_.end() || found->second.receiveBuffer.empty()) {
         return {};
     }
 
-    ByteBuffer payload = std::move(found->second.front());
-    found->second.pop_front();
+    ByteBuffer payload = std::move(found->second.receiveBuffer.front());
+    found->second.receiveBuffer.pop_front();
     return payload;
+}
+
+void Host::printSockets(std::ostream& out) const {
+    out << "[" << name() << "] Transport sockets\n";
+
+    out << "  UDP\n";
+    if (udpSockets_.empty()) {
+        out << "    <empty>\n";
+    } else {
+        out << "    " << std::left
+            << std::setw(10) << "LOCAL"
+            << std::setw(12) << "MODE"
+            << "QUEUED\n";
+        for (const auto& item : udpSockets_) {
+            const UdpSocketEntry& entry = item.second;
+            std::string mode = entry.listener
+                ? "LISTEN"
+                : (entry.ephemeral ? "EPHEMERAL" : "BOUND");
+            out << "    " << std::left
+                << std::setw(10) << udpSocketKey(item.first)
+                << std::setw(12) << mode
+                << entry.receiveBuffer.size() << '\n';
+        }
+    }
+
+    out << "  TCP\n";
+    if (tcpSockets_.empty()) {
+        out << "    <empty>\n";
+        return;
+    }
+
+    out << "    " << std::left
+        << std::setw(22) << "LOCAL"
+        << std::setw(22) << "REMOTE"
+        << std::setw(10) << "ROLE"
+        << "STATE\n";
+    for (const auto& item : tcpSockets_) {
+        const TcpSocketEntry& entry = item.second;
+        const TCPEndpoint& local = entry.tuple.local;
+        const TCPEndpoint& remote = entry.tuple.remote;
+        std::string localText = local.ipAddress + ":" + std::to_string(local.port);
+        std::string remoteText = remote.ipAddress.empty()
+            ? "*:*"
+            : remote.ipAddress + ":" + std::to_string(remote.port);
+        out << "    " << std::left
+            << std::setw(22) << localText
+            << std::setw(22) << remoteText
+            << std::setw(10) << (entry.listener ? "LISTEN" : "CONN")
+            << (entry.socket ? TCPSocket::stateName(entry.socket->state()) : "-")
+            << '\n';
+    }
 }
 
 void Host::sendEthernetFrame(const std::string& dstMac,
@@ -610,12 +664,12 @@ void Host::handleUDP(const IPv4Packet& packet) {
         return;
     }
 
-    auto listener = udpReceiveBuffers_.find(datagram.destinationPort);
-    if (listener == udpReceiveBuffers_.end()) {
+    auto listener = udpSockets_.find(datagram.destinationPort);
+    if (listener == udpSockets_.end() || !listener->second.listener) {
         return;
     }
 
-    listener->second.push_back(datagram.payload);
+    listener->second.receiveBuffer.push_back(datagram.payload);
     std::cout << "[" << name() << ":UDP] Terima datagram "
               << packet.sourceIp << ":" << datagram.sourcePort
               << " -> " << getIP() << ":" << datagram.destinationPort
@@ -643,7 +697,7 @@ std::uint16_t Host::allocateEphemeralPort() {
             ++nextEphemeralPort_;
         }
 
-        if (udpReceiveBuffers_.count(candidate) == 0) {
+        if (udpSockets_.count(candidate) == 0) {
             return candidate;
         }
     }
@@ -651,8 +705,28 @@ std::uint16_t Host::allocateEphemeralPort() {
     throw std::runtime_error("No UDP ephemeral ports available");
 }
 
+UdpSocketEntry& Host::ensureUdpSocket(std::uint16_t port, bool listener, bool ephemeral) {
+    auto result = udpSockets_.emplace(port, UdpSocketEntry{});
+    UdpSocketEntry& entry = result.first->second;
+    entry.listener = entry.listener || listener;
+    entry.ephemeral = entry.ephemeral || ephemeral;
+    return entry;
+}
+
 bool Host::isValidPort(std::uint16_t port) {
     return port != 0;
+}
+
+std::string Host::udpSocketKey(std::uint16_t port) {
+    return "*:" + std::to_string(port);
+}
+
+std::string Host::tcpSocketKey(const std::string& localIp,
+                               std::uint16_t localPort,
+                               const std::string& remoteIp,
+                               std::uint16_t remotePort) {
+    return localIp + ":" + std::to_string(localPort) + "->" +
+           remoteIp + ":" + std::to_string(remotePort);
 }
 
 } // namespace magi

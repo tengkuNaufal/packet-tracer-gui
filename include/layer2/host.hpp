@@ -1,11 +1,13 @@
 #pragma once
 
 #include "core/node.hpp"
+#include "layer4/tcp_socket.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <iosfwd>
 #include <deque>
+#include <iosfwd>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -33,6 +35,18 @@ struct IcmpObservation {
     std::uint16_t sequenceNumber = 0;
     std::size_t payloadBytes = 0;
     std::string message;
+};
+
+struct UdpSocketEntry {
+    bool listener = false;
+    bool ephemeral = false;
+    std::deque<ByteBuffer> receiveBuffer;
+};
+
+struct TcpSocketEntry {
+    TCPFourTuple tuple;
+    bool listener = false;
+    std::unique_ptr<TCPSocket> socket;
 };
 
 class Host : public Node {
@@ -73,6 +87,7 @@ public:
                           ByteBuffer payload,
                           std::uint16_t sourcePort = 0);
     ByteBuffer udpRead(std::uint16_t port);
+    void printSockets(std::ostream& out) const;
     void sendEthernetFrame(const std::string& dstMac,
                            std::uint16_t etherType,
                            const ByteBuffer& payload);
@@ -88,7 +103,8 @@ private:
     std::string defaultGateway_;
     std::unordered_map<std::string, ARPCacheEntry> arpCache_;
     std::unordered_map<std::string, std::vector<ByteBuffer>> arpQueue_;
-    std::unordered_map<std::uint16_t, std::deque<ByteBuffer>> udpReceiveBuffers_;
+    std::unordered_map<std::uint16_t, UdpSocketEntry> udpSockets_;
+    std::unordered_map<std::string, TcpSocketEntry> tcpSockets_;
     std::uint16_t nextEphemeralPort_ = 49152;
     bool hasLastIcmpObservation_ = false;
     IcmpObservation lastIcmpObservation_;
@@ -99,7 +115,13 @@ private:
     void handleUDP(const class IPv4Packet& packet);
     void recordIcmpObservation(IcmpObservation observation);
     std::uint16_t allocateEphemeralPort();
+    UdpSocketEntry& ensureUdpSocket(std::uint16_t port, bool listener, bool ephemeral);
     static bool isValidPort(std::uint16_t port);
+    static std::string udpSocketKey(std::uint16_t port);
+    static std::string tcpSocketKey(const std::string& localIp,
+                                    std::uint16_t localPort,
+                                    const std::string& remoteIp,
+                                    std::uint16_t remotePort);
 };
 
 } // namespace magi
