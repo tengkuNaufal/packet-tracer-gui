@@ -224,8 +224,8 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  create <host|switch|router> <name> [num_ports]\n"
         "  link   <dev1[:port]> <dev2[:port]> [delay_ms]\n"
         "  unlink <dev1[:port]> <dev2[:port]>\n"
-        "  topology                                 list nodes and links\n"
-        "  show <topology|hosts|switches|routers|links>\n"
+        "  topology                                 list nodes, links, applications\n"
+        "  show <topology|hosts|switches|routers|links|applications>\n"
         "  save  [filename]                         (default: topology.json)\n"
         "  load  [filename]                         (default: topology.json)\n"
         "  clear | cls                              clear screen\n"
@@ -387,6 +387,16 @@ void CLI::cmdShow(const Tokens& tokens) {
             std::cout << "  " << a->node()->name() << ":" << a->portNumber()
                       << " <-> " << b->node()->name() << ":" << b->portNumber()
                       << "  delay=" << l->delayMs() << "ms\n";
+        }
+        return;
+    }
+    if (what == "applications" || what == "apps") {
+        const auto& apps = topology_->applications();
+        std::cout << "Applications (" << apps.size() << "):\n";
+        for (const auto& app : apps) {
+            std::cout << "  " << app.hostName
+                      << "  " << app.protocol
+                      << ":" << app.port << '\n';
         }
         return;
     }
