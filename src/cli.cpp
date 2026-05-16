@@ -26,7 +26,7 @@ namespace magi {
 namespace {
 
 constexpr const char* kDefaultTopologyFile = "topology.json";
-constexpr const char* kVersionString       = "Magi System CLI v0.2.1 (Milestone 2)";
+constexpr const char* kVersionString       = "Magi System CLI v0.3.0 (Milestone 3)";
 
 std::vector<std::string> tokenize(const std::string& line) {
     std::vector<std::string> tokens;
@@ -69,6 +69,23 @@ std::string joinTokens(const std::vector<std::string>& tokens, std::size_t from)
         oss << tokens[i];
     }
     return oss.str();
+}
+
+std::uint16_t parsePortArgument(const std::string& value, const std::string& argumentName) {
+    int port = parseIntegerArgument(value, argumentName);
+    if (port <= 0 || port > 65535) {
+        throw std::runtime_error("Invalid " + argumentName +
+                                 ": must be between 1 and 65535");
+    }
+    return static_cast<std::uint16_t>(port);
+}
+
+ByteBuffer textToBytes(const std::string& text) {
+    return ByteBuffer(text.begin(), text.end());
+}
+
+std::string bytesToText(const ByteBuffer& bytes) {
+    return std::string(bytes.begin(), bytes.end());
 }
 
 const char* icmpObservationLabel(IcmpObservationType type) {
@@ -165,6 +182,16 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <host> arping <ip>                           send ARP request only\n"
                 "  <host> ping <ip> [count] [ttl]               send ICMP Echo Requests\n"
                 "  <host> traceroute <ip> [max_hops]            trace hop-by-hop with TTL probes\n"
+                "  <host> udp_listen <port>                     open UDP listener\n"
+                "  <host> udp_send <ip> <port> <data>           send UDP datagram\n"
+                "  <host> udp_read <port>                       read one UDP payload\n"
+                "  <host> tcp_listen <port>                     open TCP listener\n"
+                "  <host> tcp_connect <ip> <port>               start TCP handshake\n"
+                "  <host> tcp_send <ip> <port> <data>           send TCP PSH data\n"
+                "  <host> tcp_send_ooo <ip> <port> <a> <b>      send two PSH chunks out-of-order\n"
+                "  <host> tcp_read <ip> <port> [max_bytes]      read TCP receive buffer\n"
+                "  <host> tcp_close <ip> <port>                 close TCP connection\n"
+                "  <host> sockets                               show transport sockets\n"
                 "  <host> show interface                        show host interface info\n";
             return;
         }
@@ -199,8 +226,8 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  create <host|switch|router> <name> [num_ports]\n"
         "  link   <dev1[:port]> <dev2[:port]> [delay_ms]\n"
         "  unlink <dev1[:port]> <dev2[:port]>\n"
-        "  topology                                 list nodes and links\n"
-        "  show <topology|hosts|switches|routers|links>\n"
+        "  topology                                 list nodes, links, applications\n"
+        "  show <topology|hosts|switches|routers|links|applications>\n"
         "  save  [filename]                         (default: topology.json)\n"
         "  load  [filename]                         (default: topology.json)\n"
         "  clear | cls                              clear screen\n"
@@ -221,7 +248,19 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  <host> ipconfig [<ip/cidr> [gateway]]    show or set IP\n"
         "  <switch> mac [-d]           show or clear MAC address table\n"
         "  <switch> vlan <port> access <id> | trunk\n"
-        "  <switch> show vlan | interfaces\n";
+        "  <switch> show vlan | interfaces\n"
+        "\n"
+        "Layer 4 testing:\n"
+        "  <host> udp_listen <port>\n"
+        "  <host> udp_send <ip> <port> <data>\n"
+        "  <host> udp_read <port>\n"
+        "  <host> tcp_listen <port>\n"
+        "  <host> tcp_connect <ip> <port>\n"
+        "  <host> tcp_send <ip> <port> <data>\n"
+        "  <host> tcp_send_ooo <ip> <port> <first> <second>\n"
+        "  <host> tcp_read <ip> <port> [max_bytes]\n"
+        "  <host> tcp_close <ip> <port>\n"
+        "  <host> sockets\n";
 }
 
 void CLI::cmdCreate(const Tokens& tokens) {
@@ -355,6 +394,16 @@ void CLI::cmdShow(const Tokens& tokens) {
         }
         return;
     }
+    if (what == "applications" || what == "apps") {
+        const auto& apps = topology_->applications();
+        std::cout << "Applications (" << apps.size() << "):\n";
+        for (const auto& app : apps) {
+            std::cout << "  " << app.hostName
+                      << "  " << app.protocol
+                      << ":" << app.port << '\n';
+        }
+        return;
+    }
 
     std::cout << "Unknown 'show' target: " << what << "\n";
 }
@@ -456,6 +505,135 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
 
     if (action == "traceroute" || action == "tracert") {
         cmdHostTraceroute(host, tokens);
+        return;
+    }
+
+    if (action == "udp_listen") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name() << " udp_listen <port>\n";
+            return;
+        }
+        host->udpListen(parsePortArgument(tokens[2], "port"));
+        return;
+    }
+
+    if (action == "udp_send") {
+        if (tokens.size() < 5) {
+            std::cout << "Usage: " << host->name()
+                      << " udp_send <ip> <port> <data>\n";
+            return;
+        }
+        std::uint16_t sourcePort = host->udpSend(tokens[2],
+                                                 parsePortArgument(tokens[3], "port"),
+                                                 textToBytes(joinTokens(tokens, 4)));
+        std::cout << "[" << host->name() << ":UDP] source port "
+                  << sourcePort << "\n";
+        return;
+    }
+
+    if (action == "udp_read") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name() << " udp_read <port>\n";
+            return;
+        }
+        std::uint16_t port = parsePortArgument(tokens[2], "port");
+        ByteBuffer payload = host->udpRead(port);
+        if (payload.empty()) {
+            std::cout << "[" << host->name() << ":UDP] no data on port "
+                      << port << "\n";
+        } else {
+            std::cout << "[" << host->name() << ":UDP] read "
+                      << payload.size() << " byte(s): "
+                      << bytesToText(payload) << "\n";
+        }
+        return;
+    }
+
+    if (action == "tcp_listen") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name() << " tcp_listen <port>\n";
+            return;
+        }
+        host->tcpListen(parsePortArgument(tokens[2], "port"));
+        return;
+    }
+
+    if (action == "tcp_connect") {
+        if (tokens.size() < 4) {
+            std::cout << "Usage: " << host->name()
+                      << " tcp_connect <ip> <port>\n";
+            return;
+        }
+        host->tcpConnect(tokens[2], parsePortArgument(tokens[3], "port"));
+        return;
+    }
+
+    if (action == "tcp_send") {
+        if (tokens.size() < 5) {
+            std::cout << "Usage: " << host->name()
+                      << " tcp_send <ip> <port> <data>\n";
+            return;
+        }
+        host->tcpSend(tokens[2],
+                      parsePortArgument(tokens[3], "port"),
+                      textToBytes(joinTokens(tokens, 4)));
+        return;
+    }
+
+    if (action == "tcp_send_ooo") {
+        if (tokens.size() < 6) {
+            std::cout << "Usage: " << host->name()
+                      << " tcp_send_ooo <ip> <port> <first_chunk> <second_chunk>\n";
+            return;
+        }
+        host->tcpSendOutOfOrder(tokens[2],
+                                parsePortArgument(tokens[3], "port"),
+                                textToBytes(tokens[4]),
+                                textToBytes(tokens[5]));
+        return;
+    }
+
+    if (action == "tcp_read") {
+        if (tokens.size() < 4) {
+            std::cout << "Usage: " << host->name()
+                      << " tcp_read <ip> <port> [max_bytes]\n";
+            return;
+        }
+        std::size_t maxBytes = 4096;
+        if (tokens.size() >= 5) {
+            int parsed = parseIntegerArgument(tokens[4], "max_bytes");
+            if (parsed <= 0) {
+                throw std::runtime_error("Invalid max_bytes: must be positive");
+            }
+            maxBytes = static_cast<std::size_t>(parsed);
+        }
+
+        std::uint16_t port = parsePortArgument(tokens[3], "port");
+        ByteBuffer payload = host->tcpRead(tokens[2], port, maxBytes);
+        if (payload.empty()) {
+            std::cout << "[" << host->name() << ":TCP] no data for "
+                      << tokens[2] << ":" << port
+                      << "\n";
+        } else {
+            std::cout << "[" << host->name() << ":TCP] read "
+                      << payload.size() << " byte(s): "
+                      << bytesToText(payload) << "\n";
+        }
+        return;
+    }
+
+    if (action == "tcp_close") {
+        if (tokens.size() < 4) {
+            std::cout << "Usage: " << host->name()
+                      << " tcp_close <ip> <port>\n";
+            return;
+        }
+        host->tcpClose(tokens[2], parsePortArgument(tokens[3], "port"));
+        return;
+    }
+
+    if (action == "sockets") {
+        host->printSockets(std::cout);
         return;
     }
 

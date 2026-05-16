@@ -9,6 +9,7 @@
 #include "lib/json.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <ostream>
 #include <set>
@@ -122,6 +123,30 @@ void validateRouteEntry(const std::string& routerName,
         throw std::runtime_error("Router " + routerName +
                                  " route to '" + entry.destination +
                                  "': invalid IP (" + e.what() + ")");
+    }
+}
+
+std::string normalizeProtocol(const std::string& raw) {
+    std::string lower;
+    lower.reserve(raw.size());
+    for (char ch : raw) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return lower;
+}
+
+void validateApplicationConfig(const ApplicationConfig& cfg) {
+    if (cfg.hostName.empty()) {
+        throw std::runtime_error("Application entry is missing host name");
+    }
+    std::string protocol = normalizeProtocol(cfg.protocol);
+    if (protocol != "tcp" && protocol != "udp") {
+        throw std::runtime_error("Application protocol must be 'tcp' or 'udp' (got '" +
+                                 cfg.protocol + "') for host " + cfg.hostName);
+    }
+    if (cfg.port <= 0 || cfg.port > 65535) {
+        throw std::runtime_error("Application port out of range for host " +
+                                 cfg.hostName + ": " + std::to_string(cfg.port));
     }
 }
 
@@ -352,6 +377,7 @@ void Topology::clear() {
     hostMeta_.clear();
     switchMeta_.clear();
     routerMeta_.clear();
+    applications_.clear();
 }
 
 std::vector<Node*> Topology::hosts() const {
@@ -401,6 +427,56 @@ const SwitchMetadata* Topology::switchMeta(const std::string& name) const {
 const RouterMetadata* Topology::routerMeta(const std::string& name) const {
     auto it = routerMeta_.find(name);
     return it != routerMeta_.end() ? &it->second : nullptr;
+}
+
+const std::vector<ApplicationConfig>& Topology::applications() const {
+    return applications_;
+}
+
+void Topology::addApplication(const ApplicationConfig& cfg) {
+    ApplicationConfig normalized = cfg;
+    normalized.protocol = normalizeProtocol(cfg.protocol);
+    validateApplicationConfig(normalized);
+
+    auto* host = dynamic_cast<Host*>(getNode(normalized.hostName));
+    if (!host) {
+        throw std::runtime_error("Application references unknown host: " +
+                                 normalized.hostName);
+    }
+
+    for (const auto& existing : applications_) {
+        if (existing.hostName == normalized.hostName &&
+            existing.protocol == normalized.protocol &&
+            existing.port == normalized.port) {
+            return;
+        }
+    }
+
+    bool started = false;
+    if (normalized.protocol == "tcp") {
+        started = host->tcpListen(static_cast<std::uint16_t>(normalized.port));
+    } else {
+        started = host->udpListen(static_cast<std::uint16_t>(normalized.port));
+    }
+
+    if (started) {
+        applications_.push_back(std::move(normalized));
+    }
+}
+
+bool Topology::removeApplication(const std::string& hostName,
+                                 const std::string& protocol,
+                                 int port) {
+    std::string normalized = normalizeProtocol(protocol);
+    auto it = std::find_if(applications_.begin(), applications_.end(),
+        [&](const ApplicationConfig& cfg) {
+            return cfg.hostName == hostName &&
+                   cfg.protocol == normalized &&
+                   cfg.port == port;
+        });
+    if (it == applications_.end()) return false;
+    applications_.erase(it);
+    return true;
 }
 
 void Topology::updateHostMetadata(const std::string& name,
@@ -575,6 +651,15 @@ void Topology::print(std::ostream& out) const {
             << " <-> " << formatEndpoint(b)
             << "  delay=" << l->delayMs() << "ms\n";
     }
+
+    if (!applications_.empty()) {
+        out << "  Applications (" << applications_.size() << "):\n";
+        for (const auto& app : applications_) {
+            out << "    - " << app.hostName
+                << " " << app.protocol
+                << ":" << app.port << '\n';
+        }
+    }
 }
 
 void Topology::save(const std::string& filename) const {
@@ -664,6 +749,18 @@ void Topology::save(const std::string& filename) const {
     }
     root["links"] = std::move(linksArr);
 
+    if (!applications_.empty()) {
+        json::Value appsArr = json::Value::makeArray();
+        for (const auto& app : applications_) {
+            json::Value entry = json::Value::makeObject();
+            entry["host"] = app.hostName;
+            entry["protocol"] = app.protocol;
+            entry["port"] = app.port;
+            appsArr.push(std::move(entry));
+        }
+        root["applications"] = std::move(appsArr);
+    }
+
     root.saveFile(filename, 2);
 }
 
@@ -739,6 +836,16 @@ void Topology::applyJson(const json::Value& root) {
             link(endpoints[0].asString(), endpoints[1].asString(), delay);
         }
     }
+
+    if (root.contains("applications")) {
+        for (const auto& a : root.at("applications").asArray()) {
+            ApplicationConfig cfg;
+            cfg.hostName = a.at("host").asString();
+            cfg.protocol = a.at("protocol").asString();
+            cfg.port = a.at("port").asInt();
+            addApplication(cfg);
+        }
+    }
 }
 
 void Topology::load(const std::string& filename) {
@@ -756,6 +863,7 @@ void Topology::load(const std::string& filename) {
     switchMeta_ = std::move(staging.switchMeta_);
     routerMeta_ = std::move(staging.routerMeta_);
     links_     = std::move(staging.links_);
+    applications_ = std::move(staging.applications_);
 }
 
 } // namespace magi

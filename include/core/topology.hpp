@@ -49,6 +49,12 @@ struct RouterMetadata {
     std::vector<RouteEntry> routingTable;
 };
 
+struct ApplicationConfig {
+    std::string hostName;
+    std::string protocol;
+    int port = 0;
+};
+
 class Topology {
 public:
     Topology();
@@ -93,6 +99,11 @@ public:
     const HostMetadata* hostMeta(const std::string& name) const;
     const SwitchMetadata* switchMeta(const std::string& name) const;
     const RouterMetadata* routerMeta(const std::string& name) const;
+    const std::vector<ApplicationConfig>& applications() const;
+    void addApplication(const ApplicationConfig& cfg);
+    bool removeApplication(const std::string& hostName,
+                           const std::string& protocol,
+                           int port);
 
     void updateHostMetadata(const std::string& name,
                             const std::string& ipAddress,
@@ -117,6 +128,7 @@ private:
     std::map<std::string, SwitchMetadata> switchMeta_;
     std::map<std::string, RouterMetadata> routerMeta_;
     std::vector<std::unique_ptr<Link>> links_;
+    std::vector<ApplicationConfig> applications_;
 };
 
 } // namespace magi
