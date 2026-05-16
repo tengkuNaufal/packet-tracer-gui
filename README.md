@@ -9,16 +9,24 @@ Dibangun dari nol menggunakan **C++17** tanpa API jaringan bawaan OS.
 
 - C++ compiler dengan dukungan C++17, misalnya `g++`
 - `make`
-- Unix-like environment (`find`, `mkdir`, `rm`). Di Windows gunakan WSL, Git Bash, atau MSYS2.
+- Windows PowerShell, Linux shell, Git Bash, MSYS2, atau environment lain yang bisa menjalankan `make`.
 
 ## Cara Menjalankan
 
 ```bash
-make run       # Build lalu jalankan simulator
+make run       # Build lalu jalankan simulator sesuai platform
 make all       # Build saja
-make clean     # Hapus hasil build
+make clean     # Hapus hasil build platform aktif
+make clean-all # Hapus hasil build semua platform
 make rebuild   # Build ulang dari awal
 ```
+
+Output build dipisah per platform agar hasil kompilasi Windows dan Linux tidak saling bertabrakan:
+
+| Platform | Object files | Executable |
+|----------|--------------|------------|
+| Windows | `build/windows/` | `bin/windows/magi_system.exe` |
+| Linux   | `build/linux/` | `bin/linux/magi_system` |
 
 Program akan masuk ke prompt interaktif:
 
@@ -26,9 +34,9 @@ Program akan masuk ke prompt interaktif:
 Magi>
 ```
 
-`save` dan `load` menggunakan `topology.json` di root sebagai file default jika nama file tidak diberikan. Untuk rilis ini, `topology.json` adalah skenario default Milestone 2.
+`save` dan `load` menggunakan `topology.json` di root sebagai file default jika nama file tidak diberikan. Untuk rilis ini, `topology.json` adalah skenario default Milestone 3.
 
-Untuk memuat skenario default Milestone 2:
+Untuk memuat skenario default Milestone 3:
 
 ```text
 Magi> load
@@ -45,27 +53,36 @@ Magi> load topologies/topology_m3.json
 
 Jika ingin langsung memuat topologi saat start:
 
+Windows:
+
+```powershell
+make all
+.\bin\windows\magi_system.exe topology.json
+```
+
+Linux:
+
 ```bash
 make all
-./bin/magi_system topology.json
+./bin/linux/magi_system topology.json
 ```
 
 ## Topologi Default
 
-`topology.json` (M2) berisi skenario Inter-VLAN routing:
+`topology.json` (M3) berisi skenario Inter-VLAN routing dengan listener TCP/UDP default:
 
 - 4 host: `H1`/`H2` di subnet `10.10.10.0/24` (VLAN 10), `H3`/`H4` di subnet `10.10.20.0/24` (VLAN 20)
 - 1 switch `SW1` dengan trunk port `8` ke router
 - 1 router `R1` dengan dua sub-interface trunk: `10.10.10.254/24` (VLAN 10) dan `10.10.20.254/24` (VLAN 20)
 - Routing antar VLAN dilakukan oleh `R1` lewat Longest Prefix Match terhadap directly-connected routes
-- Tidak ada route ke `192.168.99.0/24` - sengaja untuk menguji **Destination Unreachable**
+- Listener TCP/UDP otomatis aktif dari seksi `applications`
 
-`topologies/topology_m3.json` memperluas topologi yang sama dengan seksi `applications` — daftar
+`topologies/topology_m3.json` adalah salinan skenario M3 dengan seksi `applications` - daftar
 listener default (TCP/UDP) yang otomatis aktif setelah `load`:
 
 | Host | Protocol | Port  | Catatan                                    |
 |------|----------|-------|--------------------------------------------|
-| H1   | tcp      | 80    | Web server tiruan (target `tcp_connect`)   |
+| H1   | tcp      | 80    | Listener TCP same-subnet                   |
 | H3   | tcp      | 8080  | Listener TCP inter-VLAN                    |
 | H1   | udp      | 5000  | UDP listener (datagram one-shot)           |
 | H4   | udp      | 5300  | UDP listener inter-VLAN                    |
@@ -73,7 +90,7 @@ listener default (TCP/UDP) yang otomatis aktif setelah `load`:
 Contoh pengujian Milestone 2 (Layer 3):
 
 ```text
-Magi> load
+Magi> load topologies/topology_m2.json
 Magi> R1 show ip interface brief        # IP/CIDR per port
 Magi> R1 route                          # Routing table + LPM
 Magi> H1 ping 10.10.10.2 1              # Same-VLAN ping
@@ -90,7 +107,7 @@ Contoh pengujian Milestone 3 (Layer 4):
 Magi> load topologies/topology_m3.json
 Magi> show applications                 # listener default per host
 
-# Skenario A — Same-subnet TCP (handshake + PSH + teardown)
+# Skenario A - Same-subnet TCP (handshake + PSH + teardown)
 Magi> H2 tcp_connect 10.10.10.1 80      # SYN -> SYN-ACK -> ACK
 Magi> H2 tcp_send 10.10.10.1 80 GET-/   # PSH data (hanya valid setelah ESTABLISHED)
 Magi> H1 tcp_read 10.10.10.2 49152      # baca receive buffer server
@@ -98,20 +115,24 @@ Magi> H2 tcp_send_ooo 10.10.10.1 80 HEL LO   # kirim PSH out-of-order; terbaca "
 Magi> H1 tcp_read 10.10.10.2 49152
 Magi> H2 tcp_close 10.10.10.1 80        # FIN -> ACK
 Magi> H1 tcp_close 10.10.10.2 49152     # FIN -> ACK (4-way selesai)
+Magi> H1 sockets                        # child CLOSED dibersihkan, listener tetap aktif
 Magi> H2 tcp_connect 10.10.10.1 80      # socket CLOSED lama sudah dibersihkan, reconnect bisa
-Magi> H1 sockets                        # state: CLOSED / LISTEN
+Magi> H2 sockets                        # koneksi baru ESTABLISHED
 
-# Skenario B — Inter-VLAN TCP (lewat R1)
+# Skenario B - Inter-VLAN TCP (lewat R1)
+Magi> load topologies/topology_m3.json
 Magi> H2 tcp_connect 10.10.20.1 8080
 Magi> H2 tcp_send 10.10.20.1 8080 hello-from-h2
 Magi> H2 tcp_close 10.10.20.1 8080
 Magi> H3 tcp_close 10.10.10.2 49152
 
-# Skenario C — UDP one-shot inter-VLAN
+# Skenario C - UDP one-shot inter-VLAN
+Magi> load topologies/topology_m3.json
 Magi> H2 udp_send 10.10.20.2 5300 ping-via-router
 Magi> H4 udp_read 5300
 
-# Skenario D — Error handling (CLI tidak crash)
+# Skenario D - Error handling (CLI tidak crash)
+Magi> load topologies/topology_m3.json
 Magi> H2 tcp_send 1.2.3.4 99 hello      # warning, bukan exit
 Magi> H2 tcp_connect 10.10.20.1 99      # SYN tanpa listener -> tidak ESTABLISHED
 ```
@@ -227,7 +248,8 @@ Command Layer 7 (HTTP/DHCP/DNS) belum menjadi target Milestone 3.
 |-- topologies/
 |   |-- topology_m0.json
 |   |-- topology_m1.json
-|   `-- topology_m2.json
+|   |-- topology_m2.json
+|   `-- topology_m3.json
 |-- include/
 |   |-- cli.hpp
 |   |-- core/
@@ -279,37 +301,33 @@ Command Layer 7 (HTTP/DHCP/DNS) belum menjadi target Milestone 3.
     `-- .gitkeep
 ```
 
+Direktori `build/<platform>/` dan `bin/<platform>/` dibuat otomatis oleh `make` dan tidak disimpan ke git.
+
 ## Status Milestone
 
 - [x] **Milestone 0** - `Packet`, `Node`, `Interface`, `Link`, `Topology`, CLI dasar, load/save JSON
 - [x] **Milestone 1** - Ethernet frame, ARP, Host L2, Switch, MAC table, VLAN-aware forwarding
 - [x] **Milestone 2** - IPv4, ICMP, Router + Routing Table, Longest Prefix Match, TTL decrement + IPv4 Header Checksum, Inter-VLAN routing via trunk sub-interface
-- [x] **Milestone 3** - TCP state machine, UDP, receive buffer, teardown
+- [x] **Milestone 3** - TCP/UDP, pseudo-header checksum, strict TCP state machine, receive buffer reassembly, 4-way teardown, dan cleanup socket `CLOSED`
 - [ ] **Milestone 4** - MagiSocket, DHCP, DNS, HTTP
 - [ ] **Milestone 5** - Bonus (Visualizer, NAT, ACL, RIPv2, Concurrent Engine)
 
 ## Pembagian Tugas
 
-### Milestone 0 / 1
-| Anggota | NIM | Tanggung Jawab |
-|---------|-----|----------------|
-| Tengku Naufal Saqib | 13524012 | CLI dan Integrasi |
-| Yusuf Faishal Listyardi | 13524014 | Interface, Link, Host |
-| A. Fawwaz Azam Wicaksono | 13524070 | Node dan Switch |
-| Fayyaz Akmal Lauda | 13524076 | Packet, Ethernet, ARP |
+Untuk rilis M3, pembagian tugas disusun sebagai fondasi sebelumnya (M0-M2) dan kontribusi spesifik M3. Format ini menjaga README tetap ringkas, tetapi bagian yang dinilai pada rilis ini tetap terlihat detail.
 
-### Milestone 2
+### Milestone 0-2: Fondasi Simulator
 | Anggota | NIM | Tanggung Jawab |
 |---------|-----|----------------|
-| Tengku Naufal Saqib | 13524012 | CLI L3 (`ping`, `traceroute`, `route`, `show ip interface brief`) & integrasi end-to-end + topology M2 loader/saver |
-| Yusuf Faishal Listyardi | 13524014 | Ekstensi Host ke L3 (IP send via gateway, ICMP echo handler, traceroute probe, RTT) |
-| A. Fawwaz Azam Wicaksono | 13524070 | Entitas `Router` + Routing Table + Longest Prefix Match + Inter-VLAN routing via trunk |
-| Fayyaz Akmal Lauda | 13524076 | `IPv4Packet`, `ICMPMessage`, IPv4 Header Checksum, ICMP Checksum |
+| Tengku Naufal Saqib | 13524012 | CLI dasar sampai L3, integrasi end-to-end, command `ping`/`traceroute`/inspeksi router, dan load/save topologi |
+| Yusuf Faishal Listyardi | 13524014 | `Interface`, `Link`, `Host`, ARP queue, IP send via gateway, ICMP echo handler, traceroute probe, dan RTT |
+| A. Fawwaz Azam Wicaksono | 13524070 | `Node`, `Switch`, MAC table, VLAN-aware forwarding, `Router`, routing table, LPM, dan Inter-VLAN routing |
+| Fayyaz Akmal Lauda | 13524076 | `Packet`, `EthernetFrame`, `ARPPacket`, `IPv4Packet`, `ICMPMessage`, checksum IPv4, dan checksum ICMP |
 
-### Milestone 3
+### Milestone 3: Transport Layer
 | Anggota | NIM | Tanggung Jawab |
 |---------|-----|----------------|
-| Tengku Naufal Saqib | 13524012 | CLI L4 + integrasi end-to-end + loader/saver `applications` di topology JSON |
-| Yusuf Faishal Listyardi | 13524014 | Ekstensi Host ke L4: port demux (TCP/UDP), socket table 4-tuple/2-tuple, ephemeral port (49152-65535), encapsulation/decapsulation UDP, glue Host ↔ TCPSocket |
-| A. Fawwaz Azam Wicaksono | 13524070 | `TCPSocket` State Machine: Strict 3-Way Handshake, 4-Way Teardown, ISN acak, PSH-before-ESTABLISHED queue/reject, logging transisi state |
-| Fayyaz Akmal Lauda | 13524076 | `TCPSegment`, `UDPDatagram`, Pseudo-Header Checksum (TCP & UDP), `ReceiveBuffer` reassembly out-of-order |
+| Tengku Naufal Saqib | 13524012 | CLI L4, command `udp_*`/`tcp_*`, command demo `tcp_read` dan `tcp_send_ooo`, integrasi end-to-end, serta loader/saver `applications` di topology JSON |
+| Yusuf Faishal Listyardi | 13524014 | Ekstensi Host ke L4: port demux TCP/UDP, socket table 4-tuple/2-tuple, ephemeral port `49152-65535`, encapsulation/decapsulation UDP, cleanup socket `CLOSED`, dan glue Host ke `TCPSocket` |
+| A. Fawwaz Azam Wicaksono | 13524070 | `TCPSocket` state machine: strict 3-way handshake, 4-way teardown, ISN acak, PSH sebelum `ESTABLISHED` queue/reject, logging transisi state, dan pengiriman PSH out-of-order untuk demo receive buffer |
+| Fayyaz Akmal Lauda | 13524076 | `TCPSegment`, `UDPDatagram`, pseudo-header checksum TCP/UDP, dan `ReceiveBuffer` untuk reassembly segmen out-of-order |

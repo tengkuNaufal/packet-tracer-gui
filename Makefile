@@ -66,7 +66,13 @@ clean:
 	@$(call RM,$(TARGET))
 	@echo "Cleaned up $(OBJ_DIR) and $(TARGET)"
 
+clean-all:
+	@$(call RM,$(BUILD_ROOT))
+	@$(call RM,$(BIN_ROOT)/windows)
+	@$(call RM,$(BIN_ROOT)/linux)
+	@echo "Cleaned up all platform build outputs"
+
 # Rebuild everything from scratch
 rebuild: clean all
 
-.PHONY: all clean rebuild run directories
+.PHONY: all clean clean-all rebuild run directories
