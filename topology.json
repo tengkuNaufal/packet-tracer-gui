@@ -50,5 +50,11 @@
     { "endpoints": ["H3", "SW1:3"], "delay": 2 },
     { "endpoints": ["H4", "SW1:4"], "delay": 2 },
     { "endpoints": ["SW1:8", "R1:1"], "delay": 5 }
+  ],
+  "applications": [
+    { "host": "H1", "protocol": "tcp", "port": 80 },
+    { "host": "H3", "protocol": "tcp", "port": 8080 },
+    { "host": "H1", "protocol": "udp", "port": 5000 },
+    { "host": "H4", "protocol": "udp", "port": 5300 }
   ]
 }
