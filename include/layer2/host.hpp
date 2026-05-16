@@ -92,8 +92,15 @@ public:
     bool tcpSend(const std::string& destinationIp,
                  std::uint16_t destinationPort,
                  ByteBuffer payload);
+    bool tcpSendOutOfOrder(const std::string& destinationIp,
+                           std::uint16_t destinationPort,
+                           ByteBuffer firstPayload,
+                           ByteBuffer secondPayload);
+    ByteBuffer tcpRead(const std::string& destinationIp,
+                       std::uint16_t destinationPort,
+                       std::size_t maxBytes);
     bool tcpClose(const std::string& destinationIp, std::uint16_t destinationPort);
-    void printSockets(std::ostream& out) const;
+    void printSockets(std::ostream& out);
     void sendEthernetFrame(const std::string& dstMac,
                            std::uint16_t etherType,
                            const ByteBuffer& payload);
@@ -128,6 +135,7 @@ private:
     const TcpSocketEntry* findTcpSocket(const TCPFourTuple& tuple) const;
     TcpSocketEntry* findTcpConnection(const std::string& destinationIp,
                                       std::uint16_t destinationPort);
+    void cleanupClosedTcpSockets();
     void sendTcpSegment(const TCPSegment& segment,
                         const TCPEndpoint& local,
                         const TCPEndpoint& remote);

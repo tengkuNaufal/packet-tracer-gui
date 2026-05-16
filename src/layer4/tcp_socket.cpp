@@ -152,6 +152,35 @@ bool TCPSocket::send(ByteBuffer payload) {
     return true;
 }
 
+bool TCPSocket::sendOutOfOrder(ByteBuffer firstPayload, ByteBuffer secondPayload) {
+    if (firstPayload.empty() || secondPayload.empty()) {
+        log("out-of-order PSH rejected: both chunks must be non-empty");
+        return false;
+    }
+
+    if (!canSendApplicationData()) {
+        log("out-of-order PSH rejected: socket is not ESTABLISHED");
+        return false;
+    }
+
+    std::uint32_t baseSeq = sequenceNumber_;
+    std::uint32_t secondSeq = baseSeq + static_cast<std::uint32_t>(firstPayload.size());
+
+    std::ostringstream note;
+    note << "TX out-of-order PSH pair base_seq=" << baseSeq
+         << " second_seq=" << secondSeq
+         << " bytes=" << (firstPayload.size() + secondPayload.size());
+    log(note.str());
+
+    emitSegmentAt(secondSeq, kTCPFlagACK | kTCPFlagPSH, secondPayload);
+    emitSegmentAt(baseSeq, kTCPFlagACK | kTCPFlagPSH, firstPayload);
+
+    sequenceNumber_ = baseSeq +
+        static_cast<std::uint32_t>(firstPayload.size() + secondPayload.size());
+    expectedAck_ = sequenceNumber_;
+    return true;
+}
+
 void TCPSocket::close() {
     if (state_ == TCPState::Established) {
         transitionTo(TCPState::FinWait1);
@@ -363,6 +392,28 @@ void TCPSocket::emitSegment(std::uint8_t flags, const ByteBuffer& payload) {
 
     sequenceNumber_ += seqLen(segment);
     expectedAck_ = sequenceNumber_;
+
+    if (sender_) sender_(segment, localEndpoint_, remoteEndpoint_);
+}
+
+void TCPSocket::emitSegmentAt(std::uint32_t sequenceNumber,
+                              std::uint8_t flags,
+                              const ByteBuffer& payload) {
+    TCPSegment segment;
+    segment.sourcePort = localEndpoint_.port;
+    segment.destinationPort = remoteEndpoint_.port;
+    segment.sequenceNumber = sequenceNumber;
+    segment.acknowledgementNumber = acknowledgementNumber_;
+    segment.flags = flags;
+    segment.windowSize = 65535;
+    segment.payload = payload;
+
+    std::ostringstream sent;
+    sent << "TX " << flagsString(flags)
+         << " seq=" << segment.sequenceNumber
+         << " ack=" << segment.acknowledgementNumber
+         << " bytes=" << segment.payload.size();
+    log(sent.str());
 
     if (sender_) sender_(segment, localEndpoint_, remoteEndpoint_);
 }

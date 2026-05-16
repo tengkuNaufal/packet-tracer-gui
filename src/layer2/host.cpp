@@ -381,6 +381,8 @@ ByteBuffer Host::udpRead(std::uint16_t port) {
 }
 
 bool Host::tcpListen(std::uint16_t port) {
+    cleanupClosedTcpSockets();
+
     if (!isValidPort(port)) {
         std::cout << "[" << name() << ":TCP] listen gagal: port tidak valid\n";
         return false;
@@ -410,6 +412,8 @@ bool Host::tcpListen(std::uint16_t port) {
 }
 
 bool Host::tcpConnect(const std::string& destinationIp, std::uint16_t destinationPort) {
+    cleanupClosedTcpSockets();
+
     if (ipAddress_.empty()) {
         throw std::runtime_error("Host " + name() + " has no IP address");
     }
@@ -452,6 +456,8 @@ bool Host::tcpConnect(const std::string& destinationIp, std::uint16_t destinatio
 bool Host::tcpSend(const std::string& destinationIp,
                    std::uint16_t destinationPort,
                    ByteBuffer payload) {
+    cleanupClosedTcpSockets();
+
     TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
@@ -462,7 +468,41 @@ bool Host::tcpSend(const std::string& destinationIp,
     return entry->socket->send(std::move(payload));
 }
 
+bool Host::tcpSendOutOfOrder(const std::string& destinationIp,
+                             std::uint16_t destinationPort,
+                             ByteBuffer firstPayload,
+                             ByteBuffer secondPayload) {
+    cleanupClosedTcpSockets();
+
+    TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
+                                              destinationPort);
+    if (entry == nullptr || entry->socket == nullptr) {
+        std::cout << "[" << name() << ":TCP] send_ooo gagal: socket tidak ditemukan\n";
+        return false;
+    }
+
+    return entry->socket->sendOutOfOrder(std::move(firstPayload),
+                                         std::move(secondPayload));
+}
+
+ByteBuffer Host::tcpRead(const std::string& destinationIp,
+                         std::uint16_t destinationPort,
+                         std::size_t maxBytes) {
+    cleanupClosedTcpSockets();
+
+    TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
+                                              destinationPort);
+    if (entry == nullptr || entry->socket == nullptr) {
+        std::cout << "[" << name() << ":TCP] read gagal: socket tidak ditemukan\n";
+        return {};
+    }
+
+    return entry->socket->read(maxBytes);
+}
+
 bool Host::tcpClose(const std::string& destinationIp, std::uint16_t destinationPort) {
+    cleanupClosedTcpSockets();
+
     TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
@@ -471,10 +511,13 @@ bool Host::tcpClose(const std::string& destinationIp, std::uint16_t destinationP
     }
 
     entry->socket->close();
+    cleanupClosedTcpSockets();
     return true;
 }
 
-void Host::printSockets(std::ostream& out) const {
+void Host::printSockets(std::ostream& out) {
+    cleanupClosedTcpSockets();
+
     out << "[" << name() << "] Transport sockets\n";
 
     out << "  UDP\n";
@@ -936,12 +979,31 @@ TcpSocketEntry* Host::findTcpConnection(const std::string& destinationIp,
     for (auto& item : tcpSockets_) {
         TcpSocketEntry& entry = item.second;
         if (entry.listener) continue;
+        if (entry.socket && entry.socket->state() == TCPState::Closed) continue;
         if (entry.tuple.remote.ipAddress == cleanDestinationIp &&
             entry.tuple.remote.port == destinationPort) {
             return &entry;
         }
     }
     return nullptr;
+}
+
+void Host::cleanupClosedTcpSockets() {
+    for (auto it = tcpSockets_.begin(); it != tcpSockets_.end(); ) {
+        const TcpSocketEntry& entry = it->second;
+        if (!entry.listener &&
+            entry.socket &&
+            entry.socket->state() == TCPState::Closed) {
+            std::cout << "[" << name() << ":TCP] cleanup closed socket "
+                      << entry.tuple.local.ipAddress << ":"
+                      << entry.tuple.local.port << " -> "
+                      << entry.tuple.remote.ipAddress << ":"
+                      << entry.tuple.remote.port << "\n";
+            it = tcpSockets_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void Host::sendTcpSegment(const TCPSegment& segment,
@@ -973,6 +1035,11 @@ void Host::sendTcpSegment(const TCPSegment& segment,
 
 bool Host::isTcpLocalPortInUse(std::uint16_t port) const {
     for (const auto& item : tcpSockets_) {
+        if (!item.second.listener &&
+            item.second.socket &&
+            item.second.socket->state() == TCPState::Closed) {
+            continue;
+        }
         if (item.second.tuple.local.port == port) {
             return true;
         }

@@ -188,6 +188,8 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <host> tcp_listen <port>                     open TCP listener\n"
                 "  <host> tcp_connect <ip> <port>               start TCP handshake\n"
                 "  <host> tcp_send <ip> <port> <data>           send TCP PSH data\n"
+                "  <host> tcp_send_ooo <ip> <port> <a> <b>      send two PSH chunks out-of-order\n"
+                "  <host> tcp_read <ip> <port> [max_bytes]      read TCP receive buffer\n"
                 "  <host> tcp_close <ip> <port>                 close TCP connection\n"
                 "  <host> sockets                               show transport sockets\n"
                 "  <host> show interface                        show host interface info\n";
@@ -255,6 +257,8 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  <host> tcp_listen <port>\n"
         "  <host> tcp_connect <ip> <port>\n"
         "  <host> tcp_send <ip> <port> <data>\n"
+        "  <host> tcp_send_ooo <ip> <port> <first> <second>\n"
+        "  <host> tcp_read <ip> <port> [max_bytes]\n"
         "  <host> tcp_close <ip> <port>\n"
         "  <host> sockets\n";
 }
@@ -573,6 +577,48 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
         host->tcpSend(tokens[2],
                       parsePortArgument(tokens[3], "port"),
                       textToBytes(joinTokens(tokens, 4)));
+        return;
+    }
+
+    if (action == "tcp_send_ooo") {
+        if (tokens.size() < 6) {
+            std::cout << "Usage: " << host->name()
+                      << " tcp_send_ooo <ip> <port> <first_chunk> <second_chunk>\n";
+            return;
+        }
+        host->tcpSendOutOfOrder(tokens[2],
+                                parsePortArgument(tokens[3], "port"),
+                                textToBytes(tokens[4]),
+                                textToBytes(tokens[5]));
+        return;
+    }
+
+    if (action == "tcp_read") {
+        if (tokens.size() < 4) {
+            std::cout << "Usage: " << host->name()
+                      << " tcp_read <ip> <port> [max_bytes]\n";
+            return;
+        }
+        std::size_t maxBytes = 4096;
+        if (tokens.size() >= 5) {
+            int parsed = parseIntegerArgument(tokens[4], "max_bytes");
+            if (parsed <= 0) {
+                throw std::runtime_error("Invalid max_bytes: must be positive");
+            }
+            maxBytes = static_cast<std::size_t>(parsed);
+        }
+
+        std::uint16_t port = parsePortArgument(tokens[3], "port");
+        ByteBuffer payload = host->tcpRead(tokens[2], port, maxBytes);
+        if (payload.empty()) {
+            std::cout << "[" << host->name() << ":TCP] no data for "
+                      << tokens[2] << ":" << port
+                      << "\n";
+        } else {
+            std::cout << "[" << host->name() << ":TCP] read "
+                      << payload.size() << " byte(s): "
+                      << bytesToText(payload) << "\n";
+        }
         return;
     }
 

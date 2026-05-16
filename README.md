@@ -93,8 +93,12 @@ Magi> show applications                 # listener default per host
 # Skenario A — Same-subnet TCP (handshake + PSH + teardown)
 Magi> H2 tcp_connect 10.10.10.1 80      # SYN -> SYN-ACK -> ACK
 Magi> H2 tcp_send 10.10.10.1 80 GET-/   # PSH data (hanya valid setelah ESTABLISHED)
+Magi> H1 tcp_read 10.10.10.2 49152      # baca receive buffer server
+Magi> H2 tcp_send_ooo 10.10.10.1 80 HEL LO   # kirim PSH out-of-order; terbaca "HELLO"
+Magi> H1 tcp_read 10.10.10.2 49152
 Magi> H2 tcp_close 10.10.10.1 80        # FIN -> ACK
 Magi> H1 tcp_close 10.10.10.2 49152     # FIN -> ACK (4-way selesai)
+Magi> H2 tcp_connect 10.10.10.1 80      # socket CLOSED lama sudah dibersihkan, reconnect bisa
 Magi> H1 sockets                        # state: CLOSED / LISTEN
 
 # Skenario B — Inter-VLAN TCP (lewat R1)
@@ -189,6 +193,8 @@ exit / quit
 <host> tcp_listen <port>
 <host> tcp_connect <ip> <port>
 <host> tcp_send <ip> <port> <data>
+<host> tcp_send_ooo <ip> <port> <first> <second>
+<host> tcp_read <ip> <port> [max_bytes]
 <host> tcp_close <ip> <port>
 <host> sockets
 

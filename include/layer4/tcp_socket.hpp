@@ -55,6 +55,7 @@ public:
     void listen();
     void connect(std::string remoteIp, std::uint16_t remotePort);
     bool send(ByteBuffer payload);
+    bool sendOutOfOrder(ByteBuffer firstPayload, ByteBuffer secondPayload);
     void close();
 
     void handleIncomingSegment(const TCPSegment& segment);
@@ -82,6 +83,9 @@ private:
 
     void transitionTo(TCPState nextState);
     void emitSegment(std::uint8_t flags, const ByteBuffer& payload = {});
+    void emitSegmentAt(std::uint32_t sequenceNumber,
+                       std::uint8_t flags,
+                       const ByteBuffer& payload);
     bool canSendApplicationData() const;
     void flushPendingApplicationData();
     void appendReceivedData(ByteBuffer data);
