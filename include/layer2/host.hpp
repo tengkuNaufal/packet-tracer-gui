@@ -2,6 +2,7 @@
 
 #include "core/node.hpp"
 #include "layer4/tcp_socket.hpp"
+#include "layer7/dns_client.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -120,6 +121,9 @@ public:
     bool hasLastIcmpObservation() const;
     const IcmpObservation& lastIcmpObservation() const;
 
+    void setDnsServer(const std::string& ipAddress, std::uint16_t port = 53);
+    DNSClient* dnsClient();
+
     void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) override;
 
 private:
@@ -132,6 +136,7 @@ private:
     std::uint16_t nextEphemeralPort_ = 49152;
     bool hasLastIcmpObservation_ = false;
     IcmpObservation lastIcmpObservation_;
+    std::unique_ptr<DNSClient> dnsClient_;
 
     void handleARP(const ByteBuffer& payload);
     void handleIPv4(const ByteBuffer& payload);

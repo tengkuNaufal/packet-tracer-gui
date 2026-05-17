@@ -7,6 +7,7 @@
 #include "layer3/ipv4.hpp"
 #include "layer4/tcp.hpp"
 #include "layer4/udp.hpp"
+#include "layer7/dns_client.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1109,6 +1110,19 @@ std::string Host::tcpSocketKey(const std::string& localIp,
                                std::uint16_t remotePort) {
     return localIp + ":" + std::to_string(localPort) + "->" +
            remoteIp + ":" + std::to_string(remotePort);
+}
+
+void Host::setDnsServer(const std::string& ipAddress, std::uint16_t port) {
+    if (!dnsClient_) {
+        dnsClient_ = std::make_unique<DNSClient>(this);
+    }
+    dnsClient_->setDnsServer(ipAddress, port == 0 ? 53 : port);
+    std::cout << "[" << name() << "] DNS server set to "
+              << ipAddress << ":" << (port == 0 ? 53 : port) << "\n";
+}
+
+DNSClient* Host::dnsClient() {
+    return dnsClient_.get();
 }
 
 } // namespace magi
