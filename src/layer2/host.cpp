@@ -375,9 +375,20 @@ ByteBuffer Host::udpRead(std::uint16_t port) {
         return {};
     }
 
-    ByteBuffer payload = std::move(found->second.receiveBuffer.front());
+    ByteBuffer payload = std::move(found->second.receiveBuffer.front().payload);
     found->second.receiveBuffer.pop_front();
     return payload;
+}
+
+std::optional<UdpDatagramRecord> Host::udpReadFrom(std::uint16_t port) {
+    auto found = udpSockets_.find(port);
+    if (found == udpSockets_.end() || found->second.receiveBuffer.empty()) {
+        return std::nullopt;
+    }
+
+    UdpDatagramRecord record = std::move(found->second.receiveBuffer.front());
+    found->second.receiveBuffer.pop_front();
+    return record;
 }
 
 bool Host::tcpListen(std::uint16_t port) {
@@ -409,6 +420,39 @@ bool Host::tcpListen(std::uint16_t port) {
     std::cout << "[" << name() << ":TCP] Listening on "
               << getIP() << ":" << port << "\n";
     return true;
+}
+
+std::optional<TCPFourTuple> Host::tcpAccept(const std::string& localIp,
+                                            std::uint16_t localPort) {
+    cleanupClosedTcpSockets();
+
+    std::string cleanLocalIp = stripCidr(localIp);
+    for (auto& item : tcpSockets_) {
+        TcpSocketEntry& entry = item.second;
+        if (entry.listener) continue;
+        if (entry.acceptedByApp) continue;
+        if (!entry.socket) continue;
+        if (entry.tuple.local.ipAddress != cleanLocalIp) continue;
+        if (entry.tuple.local.port != localPort) continue;
+
+        TCPState state = entry.socket->state();
+        if (state != TCPState::Established &&
+            state != TCPState::CloseWait &&
+            state != TCPState::FinWait1 &&
+            state != TCPState::FinWait2) {
+            continue;
+        }
+
+        entry.acceptedByApp = true;
+        std::cout << "[" << name() << ":TCP] Accept "
+                  << entry.tuple.remote.ipAddress << ":"
+                  << entry.tuple.remote.port
+                  << " -> " << entry.tuple.local.ipAddress << ":"
+                  << entry.tuple.local.port << "\n";
+        return entry.tuple;
+    }
+
+    return std::nullopt;
 }
 
 bool Host::tcpConnect(const std::string& destinationIp, std::uint16_t destinationPort) {
@@ -808,11 +852,15 @@ void Host::handleUDP(const IPv4Packet& packet) {
     }
 
     auto listener = udpSockets_.find(datagram.destinationPort);
-    if (listener == udpSockets_.end() || !listener->second.listener) {
+    if (listener == udpSockets_.end()) {
         return;
     }
 
-    listener->second.receiveBuffer.push_back(datagram.payload);
+    UdpDatagramRecord record;
+    record.payload = datagram.payload;
+    record.sourceIp = IPv4Packet::stripCidr(packet.sourceIp);
+    record.sourcePort = datagram.sourcePort;
+    listener->second.receiveBuffer.push_back(std::move(record));
     std::cout << "[" << name() << ":UDP] Terima datagram "
               << packet.sourceIp << ":" << datagram.sourcePort
               << " -> " << getIP() << ":" << datagram.destinationPort
