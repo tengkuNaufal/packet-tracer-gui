@@ -8,6 +8,7 @@
 #include <deque>
 #include <iosfwd>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -17,6 +18,12 @@ namespace magi {
 struct ARPCacheEntry {
     std::string ipAddress;
     std::string macAddress;
+};
+
+struct UdpDatagramRecord {
+    ByteBuffer payload;
+    std::string sourceIp;
+    std::uint16_t sourcePort = 0;
 };
 
 enum class IcmpObservationType {
@@ -40,12 +47,13 @@ struct IcmpObservation {
 struct UdpSocketEntry {
     bool listener = false;
     bool ephemeral = false;
-    std::deque<ByteBuffer> receiveBuffer;
+    std::deque<UdpDatagramRecord> receiveBuffer;
 };
 
 struct TcpSocketEntry {
     TCPFourTuple tuple;
     bool listener = false;
+    bool acceptedByApp = false;
     std::unique_ptr<TCPSocket> socket;
 };
 
@@ -87,7 +95,10 @@ public:
                           ByteBuffer payload,
                           std::uint16_t sourcePort = 0);
     ByteBuffer udpRead(std::uint16_t port);
+    std::optional<UdpDatagramRecord> udpReadFrom(std::uint16_t port);
     bool tcpListen(std::uint16_t port);
+    std::optional<TCPFourTuple> tcpAccept(const std::string& localIp,
+                                          std::uint16_t localPort);
     bool tcpConnect(const std::string& destinationIp, std::uint16_t destinationPort);
     bool tcpSend(const std::string& destinationIp,
                  std::uint16_t destinationPort,
