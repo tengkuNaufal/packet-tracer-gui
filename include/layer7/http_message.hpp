@@ -3,6 +3,7 @@
 #include "core/packet.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -33,6 +34,13 @@ struct ParsedURL {
 
 class HTTPMessage {
 public:
+    static bool hasCompleteHeaders(const std::string& rawMessage);
+    static bool hasHeader(const std::unordered_map<std::string, std::string>& headers,
+                          const std::string& key);
+    static std::optional<std::string> headerValue(
+        const std::unordered_map<std::string, std::string>& headers,
+        const std::string& key);
+
     static ParsedURL parseUrl(const std::string& url);
     static HTTPRequest parseRequest(const std::string& rawRequest);
     static HTTPResponse parseResponse(const std::string& rawResponse);
