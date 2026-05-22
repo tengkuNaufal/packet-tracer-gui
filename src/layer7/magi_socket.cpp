@@ -66,6 +66,9 @@ void MagiSocket::bind(const std::string& ipAddress, std::uint16_t port) {
 
     std::string normalizedIp = IPv4Packet::stripCidr(
         ipAddress.empty() ? hostNode_->getIP() : ipAddress);
+    if (normalizedIp.empty()) {
+        normalizedIp = "0.0.0.0";
+    }
 
     if (socketType_ == MAGI_SOCK_DGRAM) {
         if (!hostNode_->udpListen(port)) {
@@ -218,7 +221,9 @@ std::size_t MagiSocket::sendTo(const ByteBuffer& bytes,
         hostNode_->udpSend(cleanIp, port, bytes, sourcePort);
 
     if (!bound_) {
-        localAddress_.ipAddress = hostNode_->getIP();
+        localAddress_.ipAddress = hostNode_->getIP().empty()
+            ? "0.0.0.0"
+            : hostNode_->getIP();
         localAddress_.port = usedSource;
         bound_ = true;
     }

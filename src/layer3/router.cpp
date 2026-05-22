@@ -28,6 +28,10 @@ std::string cleanIp(const std::string& ip) {
     return IPv4Packet::stripCidr(ip);
 }
 
+bool isLimitedBroadcastIp(const std::string& ip) {
+    return cleanIp(ip) == "255.255.255.255";
+}
+
 std::string cidrNetwork(const std::string& cidr) {
     int prefix = IPv4Packet::prefixLength(cidr);
     std::uint32_t ip = IPv4Packet::ipToUint32(cleanIp(cidr));
@@ -431,6 +435,13 @@ void Router::routePacket(Interface* ingressInterface,
     }
 
     int ingressPort = ingressInterface ? ingressInterface->portNumber() : 0;
+
+    if (isLimitedBroadcastIp(packet.destinationIp)) {
+        std::cout << "[" << name()
+                  << "] Drop IPv4 limited broadcast: router tidak meneruskan "
+                  << packet.destinationIp << "\n";
+        return;
+    }
 
     if (ownsIp(packet.destinationIp)) {
         if (packet.protocol != kIPProtocolICMP) {

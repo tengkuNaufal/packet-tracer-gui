@@ -3,6 +3,7 @@
 #include "layer7/dhcp_message.hpp"
 #include "layer7/magi_socket.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -34,6 +35,7 @@ public:
     const std::optional<DHCPClientLease>& lease() const;
 
     void discover();
+    std::size_t poll(std::size_t maxDatagrams = 16);
     void handleOffer(const DHCPMessage& offerMessage);
     void handleAck(const DHCPMessage& ackMessage);
     void reset();
@@ -43,6 +45,10 @@ private:
     DHCPClientState state_ = DHCPClientState::Init;
     std::uint32_t transactionId_ = 0;
     std::optional<DHCPClientLease> lease_;
+    std::optional<MagiSocket> socket_;
+    std::string selectedServerIdentifier_;
+
+    void ensureSocket();
 };
 
 } // namespace magi
