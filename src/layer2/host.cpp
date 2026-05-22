@@ -7,6 +7,8 @@
 #include "layer3/ipv4.hpp"
 #include "layer4/tcp.hpp"
 #include "layer4/udp.hpp"
+#include "layer7/dhcp_client.hpp"
+#include "layer7/dhcp_server.hpp"
 #include "layer7/dns_client.hpp"
 
 #include <algorithm>
@@ -31,6 +33,10 @@ std::string stripCidr(const std::string& ipAddress) {
 
 bool isLimitedBroadcastIp(const std::string& ipAddress) {
     return stripCidr(ipAddress) == "255.255.255.255";
+}
+
+std::string displayIpOrZero(const std::string& ipAddress) {
+    return ipAddress.empty() ? "0.0.0.0" : ipAddress;
 }
 
 std::string lowercase(std::string value) {
@@ -339,7 +345,7 @@ bool Host::udpListen(std::uint16_t port) {
     ensureUdpSocket(port, true, false);
 
     std::cout << "[" << name() << ":UDP] Listening on "
-              << getIP() << ":" << port << "\n";
+              << displayIpOrZero(getIP()) << ":" << port << "\n";
     return true;
 }
 
@@ -879,7 +885,8 @@ void Host::handleUDP(const IPv4Packet& packet) {
     listener->second.receiveBuffer.push_back(std::move(record));
     std::cout << "[" << name() << ":UDP] Terima datagram "
               << packet.sourceIp << ":" << datagram.sourcePort
-              << " -> " << getIP() << ":" << datagram.destinationPort
+              << " -> " << displayIpOrZero(getIP()) << ":"
+              << datagram.destinationPort
               << " bytes=" << datagram.payload.size() << "\n";
 }
 
@@ -1138,6 +1145,60 @@ void Host::setDnsServer(const std::string& ipAddress, std::uint16_t port) {
 
 DNSClient* Host::dnsClient() {
     return dnsClient_.get();
+}
+
+void Host::dhcpDiscover() {
+    if (!dhcpClient_) {
+        dhcpClient_ = std::make_unique<DHCPClient>(this);
+    }
+    dhcpClient_->discover();
+}
+
+std::size_t Host::dhcpClientPoll(std::size_t maxDatagrams) {
+    if (!dhcpClient_) {
+        return 0;
+    }
+    return dhcpClient_->poll(maxDatagrams);
+}
+
+DHCPClientState Host::dhcpClientState() const {
+    return dhcpClient_ ? dhcpClient_->state() : DHCPClientState::Init;
+}
+
+const std::optional<DHCPClientLease>& Host::dhcpLease() const {
+    static const std::optional<DHCPClientLease> kNoLease;
+    return dhcpClient_ ? dhcpClient_->lease() : kNoLease;
+}
+
+void Host::dhcpServerStart(DHCPPoolConfig poolConfig,
+                           const std::string& listenIpAddress) {
+    if (!dhcpServer_) {
+        dhcpServer_ = std::make_unique<DHCPServer>(this, std::move(poolConfig));
+    } else if (dhcpServer_->isRunning()) {
+        std::cout << "[" << name() << ":DHCP] server already running\n";
+        return;
+    }
+
+    dhcpServer_->start(listenIpAddress);
+}
+
+void Host::dhcpServerStop() {
+    if (!dhcpServer_) {
+        std::cout << "[" << name() << ":DHCP] server is not configured\n";
+        return;
+    }
+    dhcpServer_->stop();
+}
+
+bool Host::dhcpServerRunning() const {
+    return dhcpServer_ && dhcpServer_->isRunning();
+}
+
+std::size_t Host::dhcpServerPoll(std::size_t maxDatagrams) {
+    if (!dhcpServer_) {
+        return 0;
+    }
+    return dhcpServer_->poll(maxDatagrams);
 }
 
 } // namespace magi

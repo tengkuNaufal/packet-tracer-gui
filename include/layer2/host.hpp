@@ -2,6 +2,8 @@
 
 #include "core/node.hpp"
 #include "layer4/tcp_socket.hpp"
+#include "layer7/dhcp_client.hpp"
+#include "layer7/dhcp_server.hpp"
 #include "layer7/dns_client.hpp"
 
 #include <cstddef>
@@ -123,6 +125,15 @@ public:
 
     void setDnsServer(const std::string& ipAddress, std::uint16_t port = 53);
     DNSClient* dnsClient();
+    void dhcpDiscover();
+    std::size_t dhcpClientPoll(std::size_t maxDatagrams = 16);
+    DHCPClientState dhcpClientState() const;
+    const std::optional<DHCPClientLease>& dhcpLease() const;
+    void dhcpServerStart(DHCPPoolConfig poolConfig,
+                         const std::string& listenIpAddress = "0.0.0.0");
+    void dhcpServerStop();
+    bool dhcpServerRunning() const;
+    std::size_t dhcpServerPoll(std::size_t maxDatagrams = 16);
 
     void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) override;
 
@@ -137,6 +148,8 @@ private:
     bool hasLastIcmpObservation_ = false;
     IcmpObservation lastIcmpObservation_;
     std::unique_ptr<DNSClient> dnsClient_;
+    std::unique_ptr<DHCPClient> dhcpClient_;
+    std::unique_ptr<DHCPServer> dhcpServer_;
 
     void handleARP(const ByteBuffer& payload);
     void handleIPv4(const ByteBuffer& payload);

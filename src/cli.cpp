@@ -102,6 +102,20 @@ const char* icmpObservationLabel(IcmpObservationType type) {
     return "None";
 }
 
+const char* dhcpClientStateName(DHCPClientState state) {
+    switch (state) {
+        case DHCPClientState::Init:
+            return "INIT";
+        case DHCPClientState::Selecting:
+            return "SELECTING";
+        case DHCPClientState::Requesting:
+            return "REQUESTING";
+        case DHCPClientState::Bound:
+            return "BOUND";
+    }
+    return "UNKNOWN";
+}
+
 } // namespace
 
 CLI::CLI() : topology_(std::make_unique<Topology>()) {}
@@ -185,6 +199,10 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <host> udp_listen <port>                     open UDP listener\n"
                 "  <host> udp_send <ip> <port> <data>           send UDP datagram\n"
                 "  <host> udp_read <port>                       read one UDP payload\n"
+                "  <host> dhcp_server start <start> <end> <mask> <gw> <dns> [lease]\n"
+                "  <host> dhcp_server stop | poll [max]         manage DHCP server\n"
+                "  <host> dhcp_discover                         send DHCP DISCOVER\n"
+                "  <host> dhcp_poll [max]                       process DHCP datagrams\n"
                 "  <host> tcp_listen <port>                     open TCP listener\n"
                 "  <host> tcp_connect <ip> <port>               start TCP handshake\n"
                 "  <host> tcp_send <ip> <port> <data>           send TCP PSH data\n"
@@ -254,6 +272,14 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  <host> udp_listen <port>\n"
         "  <host> udp_send <ip> <port> <data>\n"
         "  <host> udp_read <port>\n"
+        "\n"
+        "Layer 7 DHCP testing:\n"
+        "  <host> dhcp_server start <start_ip> <end_ip> <mask> <gateway> <dns> [lease_seconds]\n"
+        "  <host> dhcp_server stop | poll [max_datagrams]\n"
+        "  <host> dhcp_discover\n"
+        "  <host> dhcp_poll [max_datagrams]\n"
+        "\n"
+        "Layer 4 TCP testing:\n"
         "  <host> tcp_listen <port>\n"
         "  <host> tcp_connect <ip> <port>\n"
         "  <host> tcp_send <ip> <port> <data>\n"
@@ -545,6 +571,104 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
             std::cout << "[" << host->name() << ":UDP] read "
                       << payload.size() << " byte(s): "
                       << bytesToText(payload) << "\n";
+        }
+        return;
+    }
+
+    if (action == "dhcp_server") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name()
+                      << " dhcp_server <start|stop|poll> ...\n";
+            return;
+        }
+
+        const std::string& sub = tokens[2];
+        if (sub == "start") {
+            if (tokens.size() < 8) {
+                std::cout << "Usage: " << host->name()
+                          << " dhcp_server start <start_ip> <end_ip> "
+                          << "<subnet_mask> <gateway> <dns> [lease_seconds]\n";
+                return;
+            }
+
+            DHCPPoolConfig config;
+            config.startIpAddress = tokens[3];
+            config.endIpAddress = tokens[4];
+            config.subnetMask = tokens[5];
+            config.defaultGateway = tokens[6];
+            config.dnsServer = tokens[7];
+            if (tokens.size() >= 9) {
+                int lease = parseIntegerArgument(tokens[8], "lease_seconds");
+                if (lease <= 0) {
+                    throw std::runtime_error("Invalid lease_seconds: must be positive");
+                }
+                config.leaseTimeSeconds = static_cast<std::uint32_t>(lease);
+            }
+
+            host->dhcpServerStart(std::move(config));
+            return;
+        }
+
+        if (sub == "stop") {
+            host->dhcpServerStop();
+            return;
+        }
+
+        if (sub == "poll") {
+            std::size_t maxDatagrams = 16;
+            if (tokens.size() >= 4) {
+                int parsed = parseIntegerArgument(tokens[3], "max_datagrams");
+                if (parsed <= 0) {
+                    throw std::runtime_error("Invalid max_datagrams: must be positive");
+                }
+                maxDatagrams = static_cast<std::size_t>(parsed);
+            }
+            std::size_t handled = host->dhcpServerPoll(maxDatagrams);
+            std::cout << "[" << host->name() << ":DHCP] server poll handled "
+                      << handled << " datagram(s)\n";
+            return;
+        }
+
+        std::cout << "Unknown dhcp_server action: " << sub << "\n";
+        return;
+    }
+
+    if (action == "dhcp_discover") {
+        host->dhcpDiscover();
+        return;
+    }
+
+    if (action == "dhcp_poll") {
+        std::size_t maxDatagrams = 16;
+        if (tokens.size() >= 3) {
+            int parsed = parseIntegerArgument(tokens[2], "max_datagrams");
+            if (parsed <= 0) {
+                throw std::runtime_error("Invalid max_datagrams: must be positive");
+            }
+            maxDatagrams = static_cast<std::size_t>(parsed);
+        }
+        std::size_t serverHandled = host->dhcpServerPoll(maxDatagrams);
+        std::size_t clientHandled = host->dhcpClientPoll(maxDatagrams);
+        if (!host->ipAddress().empty()) {
+            topology_->updateHostMetadata(host->name(),
+                                          host->ipAddress(),
+                                          host->defaultGateway());
+        }
+        std::cout << "[" << host->name() << ":DHCP] poll handled server="
+                  << serverHandled << " client=" << clientHandled
+                  << " state=" << dhcpClientStateName(host->dhcpClientState())
+                  << "\n";
+        if (const auto& lease = host->dhcpLease()) {
+            std::cout << "[" << host->name() << ":DHCP] lease ip="
+                      << lease->ipAddress
+                      << " mask=" << lease->subnetMask;
+            if (!lease->defaultGateway.empty()) {
+                std::cout << " gw=" << lease->defaultGateway;
+            }
+            if (!lease->dnsServer.empty()) {
+                std::cout << " dns=" << lease->dnsServer;
+            }
+            std::cout << " lease=" << lease->leaseTimeSeconds << "s\n";
         }
         return;
     }
