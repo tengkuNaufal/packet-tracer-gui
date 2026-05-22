@@ -42,14 +42,16 @@ void DNSServer::start() {
         listenAddress_.ipAddress = hostNode_->getIP();
     }
 
-    MagiSocket socket(hostNode_, MagiSocket::AF_INET, MagiSocket::SOCK_DGRAM);
-    try {
-        socket.bind(listenAddress_.ipAddress, listenAddress_.port);
-        socket.close(); 
-    } catch (const MagiSocketException& ex) {
-        throw std::runtime_error(
-            std::string("[") + hostNode_->name() +
-            ":DNS] bind gagal: " + ex.what());
+    if (!listener_.has_value()) {
+        listener_.emplace(hostNode_, MagiSocket::AF_INET, MagiSocket::SOCK_DGRAM);
+        try {
+            listener_->bind(listenAddress_.ipAddress, listenAddress_.port);
+        } catch (const MagiSocketException& ex) {
+            listener_.reset();
+            throw std::runtime_error(
+                std::string("[") + hostNode_->name() +
+                ":DNS] bind gagal: " + ex.what());
+        }
     }
 
     running_ = true;
@@ -61,7 +63,37 @@ void DNSServer::start() {
 void DNSServer::stop() {
     if (!running_) return;
     running_ = false;
+    if (listener_.has_value()) {
+        try {
+            listener_->close();
+        } catch (const MagiSocketException&) {
+            // best-effort cleanup
+        }
+        listener_.reset();
+    }
     std::cout << "[" << hostNode_->name() << ":DNS] Server stopped\n";
+}
+
+std::size_t DNSServer::poll(std::size_t maxDatagrams) {
+    if (!running_ || !listener_.has_value()) {
+        return 0;
+    }
+
+    std::size_t handled = 0;
+    for (std::size_t i = 0; i < maxDatagrams; ++i) {
+        std::pair<ByteBuffer, MagiSocketAddress> received =
+            listener_->recvFrom(1500);
+        if (received.first.empty()) {
+            break;
+        }
+        handleDatagram(received.first, received.second);
+        ++handled;
+    }
+    return handled;
+}
+
+const std::unordered_map<std::string, DNSZoneRecord>& DNSServer::zone() const {
+    return zone_;
 }
 
 bool DNSServer::isRunning() const {
@@ -156,10 +188,14 @@ void DNSServer::handleDatagram(const ByteBuffer& payload, const MagiSocketAddres
 
     ByteBuffer responseBytes = response.toBytes();
 
-    MagiSocket replySocket(hostNode_, MagiSocket::AF_INET, MagiSocket::SOCK_DGRAM);
     try {
-        replySocket.sendTo(responseBytes, sourceAddress.ipAddress, sourceAddress.port);
-        replySocket.close();
+        if (listener_.has_value()) {
+            listener_->sendTo(responseBytes, sourceAddress.ipAddress, sourceAddress.port);
+        } else {
+            MagiSocket replySocket(hostNode_, MagiSocket::AF_INET, MagiSocket::SOCK_DGRAM);
+            replySocket.sendTo(responseBytes, sourceAddress.ipAddress, sourceAddress.port);
+            replySocket.close();
+        }
     } catch (const MagiSocketException& ex) {
         std::cout << "[" << hostNode_->name()
                   << ":DNS] Gagal kirim response: " << ex.what() << "\n";

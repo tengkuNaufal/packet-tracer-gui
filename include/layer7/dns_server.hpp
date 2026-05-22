@@ -3,6 +3,7 @@
 #include "layer7/dns_message.hpp"
 #include "layer7/magi_socket.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -32,6 +33,9 @@ public:
                     std::uint32_t ttlSeconds = 300);
     void removeRecord(const std::string& hostname);
     std::optional<DNSZoneRecord> lookup(const std::string& hostname) const;
+    const std::unordered_map<std::string, DNSZoneRecord>& zone() const;
+
+    std::size_t poll(std::size_t maxDatagrams = 16);
 
     void handleDatagram(const ByteBuffer& payload,
                         const MagiSocketAddress& sourceAddress);
@@ -40,6 +44,7 @@ private:
     Host* hostNode_ = nullptr;
     bool running_ = false;
     MagiSocketAddress listenAddress_;
+    std::optional<MagiSocket> listener_;
     std::unordered_map<std::string, DNSZoneRecord> zone_;
 };
 
