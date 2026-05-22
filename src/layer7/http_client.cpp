@@ -169,6 +169,7 @@ HTTPClientResult HTTPClient::get(const std::string& urlText) {
         int emptyReads = 0;
 
         for (int reads = 0; reads < kMaxTotalReads; ++reads) {
+            hostNode_->runServiceTick();
             ByteBuffer chunk = socket.recv(kRecvChunkSize);
             if (chunk.empty()) {
                 ++emptyReads;
