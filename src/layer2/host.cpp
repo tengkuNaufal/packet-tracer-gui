@@ -10,6 +10,9 @@
 #include "layer7/dhcp_client.hpp"
 #include "layer7/dhcp_server.hpp"
 #include "layer7/dns_client.hpp"
+#include "layer7/dns_server.hpp"
+#include "layer7/http_client.hpp"
+#include "layer7/http_server.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1199,6 +1202,124 @@ std::size_t Host::dhcpServerPoll(std::size_t maxDatagrams) {
         return 0;
     }
     return dhcpServer_->poll(maxDatagrams);
+}
+
+void Host::dnsServerStart(const std::string& listenIpAddress, std::uint16_t port) {
+    if (!dnsServer_) {
+        dnsServer_ = std::make_unique<DNSServer>(this);
+    } else if (dnsServer_->isRunning()) {
+        std::cout << "[" << name() << ":DNS] server already running\n";
+        return;
+    }
+
+    std::string ip = listenIpAddress.empty() ? "0.0.0.0" : listenIpAddress;
+    dnsServer_->bind(ip, port == 0 ? 53 : port);
+    dnsServer_->start();
+}
+
+void Host::dnsServerStop() {
+    if (!dnsServer_) {
+        std::cout << "[" << name() << ":DNS] server is not configured\n";
+        return;
+    }
+    dnsServer_->stop();
+}
+
+bool Host::dnsServerRunning() const {
+    return dnsServer_ && dnsServer_->isRunning();
+}
+
+std::size_t Host::dnsServerPoll(std::size_t maxDatagrams) {
+    if (!dnsServer_) {
+        return 0;
+    }
+    return dnsServer_->poll(maxDatagrams);
+}
+
+void Host::dnsServerAddRecord(const std::string& hostname,
+                              const std::string& ipAddress,
+                              std::uint32_t ttlSeconds) {
+    if (!dnsServer_) {
+        dnsServer_ = std::make_unique<DNSServer>(this);
+    }
+    dnsServer_->addARecord(hostname, ipAddress, ttlSeconds);
+}
+
+void Host::dnsServerRemoveRecord(const std::string& hostname) {
+    if (!dnsServer_) {
+        return;
+    }
+    dnsServer_->removeRecord(hostname);
+}
+
+DNSServer* Host::dnsServer() {
+    return dnsServer_.get();
+}
+
+const DNSServer* Host::dnsServer() const {
+    return dnsServer_.get();
+}
+
+void Host::httpServerStart(HTTPServerConfig config) {
+    if (httpServer_ && httpServer_->isRunning()) {
+        std::cout << "[" << name() << ":HTTP] server already running\n";
+        return;
+    }
+
+    if (config.bindIpAddress.empty()) {
+        config.bindIpAddress = getIP();
+    }
+    if (config.port == 0) {
+        config.port = 80;
+    }
+
+    httpServer_ = std::make_unique<HTTPServer>(this, std::move(config));
+    httpServer_->start();
+}
+
+void Host::httpServerStop() {
+    if (!httpServer_) {
+        std::cout << "[" << name() << ":HTTP] server is not configured\n";
+        return;
+    }
+    httpServer_->stop();
+}
+
+bool Host::httpServerRunning() const {
+    return httpServer_ && httpServer_->isRunning();
+}
+
+std::size_t Host::httpServerPoll(std::size_t maxAccepts) {
+    if (!httpServer_) {
+        return 0;
+    }
+    return httpServer_->poll(maxAccepts);
+}
+
+HTTPServer* Host::httpServer() {
+    return httpServer_.get();
+}
+
+const HTTPServer* Host::httpServer() const {
+    return httpServer_.get();
+}
+
+HTTPClientResult Host::httpGet(const std::string& url) {
+    if (!dnsClient_) {
+        dnsClient_ = std::make_unique<DNSClient>(this);
+    }
+    HTTPClient client(this, dnsClient_.get());
+    return client.get(url);
+}
+
+void Host::setServiceTickHook(std::function<void()> hook) {
+    serviceTickHook_ = std::move(hook);
+}
+
+void Host::runServiceTick() {
+    if (serviceTickHook_) {
+        serviceTickHook_();
+    }
 }
 
 } // namespace magi

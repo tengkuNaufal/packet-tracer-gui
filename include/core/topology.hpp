@@ -120,6 +120,9 @@ public:
     void save(const std::string& filename) const;
     void load(const std::string& filename);
 
+    void pollAllL7Services(int iterations = 4);
+    void installServiceTickHooks();
+
 private:
     void applyJson(const json::Value& root);
 

@@ -5,10 +5,15 @@
 #include "layer7/dhcp_client.hpp"
 #include "layer7/dhcp_server.hpp"
 #include "layer7/dns_client.hpp"
+#include "layer7/dns_server.hpp"
+#include "layer7/http_client.hpp"
+#include "layer7/http_message.hpp"
+#include "layer7/http_server.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <iosfwd>
 #include <memory>
 #include <optional>
@@ -135,6 +140,30 @@ public:
     bool dhcpServerRunning() const;
     std::size_t dhcpServerPoll(std::size_t maxDatagrams = 16);
 
+    void dnsServerStart(const std::string& listenIpAddress = "0.0.0.0",
+                        std::uint16_t port = 53);
+    void dnsServerStop();
+    bool dnsServerRunning() const;
+    std::size_t dnsServerPoll(std::size_t maxDatagrams = 16);
+    void dnsServerAddRecord(const std::string& hostname,
+                            const std::string& ipAddress,
+                            std::uint32_t ttlSeconds = 300);
+    void dnsServerRemoveRecord(const std::string& hostname);
+    DNSServer* dnsServer();
+    const DNSServer* dnsServer() const;
+
+    void httpServerStart(HTTPServerConfig config);
+    void httpServerStop();
+    bool httpServerRunning() const;
+    std::size_t httpServerPoll(std::size_t maxAccepts = 16);
+    HTTPServer* httpServer();
+    const HTTPServer* httpServer() const;
+
+    HTTPClientResult httpGet(const std::string& url);
+
+    void setServiceTickHook(std::function<void()> hook);
+    void runServiceTick();
+
     void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) override;
 
 private:
@@ -150,6 +179,9 @@ private:
     std::unique_ptr<DNSClient> dnsClient_;
     std::unique_ptr<DHCPClient> dhcpClient_;
     std::unique_ptr<DHCPServer> dhcpServer_;
+    std::unique_ptr<DNSServer> dnsServer_;
+    std::unique_ptr<HTTPServer> httpServer_;
+    std::function<void()> serviceTickHook_;
 
     void handleARP(const ByteBuffer& payload);
     void handleIPv4(const ByteBuffer& payload);

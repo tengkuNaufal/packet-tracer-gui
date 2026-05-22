@@ -173,9 +173,11 @@ Node* Topology::createHost(const std::string& name,
         throw std::runtime_error("Node already exists: " + name);
     }
     auto host = std::make_shared<Host>(name, ipAddress, defaultGateway);
+    Host* rawHost = host.get();
     Node* raw = host.get();
     nodes_.emplace(name, std::move(host));
     hostMeta_[name] = HostMetadata{std::move(ipAddress), std::move(defaultGateway)};
+    rawHost->setServiceTickHook([this]() { this->pollAllL7Services(); });
     return raw;
 }
 
@@ -864,6 +866,43 @@ void Topology::load(const std::string& filename) {
     routerMeta_ = std::move(staging.routerMeta_);
     links_     = std::move(staging.links_);
     applications_ = std::move(staging.applications_);
+    installServiceTickHooks();
+}
+
+void Topology::pollAllL7Services(int iterations) {
+    if (iterations <= 0) iterations = 1;
+
+    for (int i = 0; i < iterations; ++i) {
+        std::size_t totalHandled = 0;
+        for (const auto& entry : nodes_) {
+            auto* host = dynamic_cast<Host*>(entry.second.get());
+            if (host == nullptr) continue;
+
+            if (host->dhcpServerRunning()) {
+                totalHandled += host->dhcpServerPoll(16);
+            }
+            if (host->dnsServerRunning()) {
+                totalHandled += host->dnsServerPoll(16);
+            }
+            if (host->httpServerRunning()) {
+                totalHandled += host->httpServerPoll(16);
+            }
+            totalHandled += host->dhcpClientPoll(16);
+        }
+        if (totalHandled == 0) {
+            break;
+        }
+    }
+}
+
+void Topology::installServiceTickHooks() {
+    auto hook = [this]() { this->pollAllL7Services(); };
+    for (const auto& entry : nodes_) {
+        auto* host = dynamic_cast<Host*>(entry.second.get());
+        if (host != nullptr) {
+            host->setServiceTickHook(hook);
+        }
+    }
 }
 
 } // namespace magi

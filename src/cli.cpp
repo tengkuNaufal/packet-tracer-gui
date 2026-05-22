@@ -9,6 +9,9 @@
 #include "layer2/switch.hpp"
 #include "layer3/ipv4.hpp"
 #include "layer3/router.hpp"
+#include "layer7/dns_server.hpp"
+#include "layer7/http_message.hpp"
+#include "layer7/http_server.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -26,7 +29,7 @@ namespace magi {
 namespace {
 
 constexpr const char* kDefaultTopologyFile = "topology.json";
-constexpr const char* kVersionString       = "Magi System CLI v0.3.0 (Milestone 3)";
+constexpr const char* kVersionString       = "Magi System CLI v1.0.0 (Milestone 4)";
 
 std::vector<std::string> tokenize(const std::string& line) {
     std::vector<std::string> tokens;
@@ -151,12 +154,21 @@ bool CLI::handleCommand(const std::string& line) {
     Tokens tokens = tokenize(line);
     if (tokens.empty()) return true;
 
+    bool keepRunning = true;
     try {
-        return dispatch(tokens);
+        keepRunning = dispatch(tokens);
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
-        return true;
     }
+
+    if (keepRunning) {
+        try {
+            topology_->pollAllL7Services();
+        } catch (const std::exception& e) {
+            std::cerr << "Service tick error: " << e.what() << "\n";
+        }
+    }
+    return keepRunning;
 }
 
 bool CLI::dispatch(const Tokens& tokens) {
@@ -210,6 +222,16 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <host> tcp_read <ip> <port> [max_bytes]      read TCP receive buffer\n"
                 "  <host> tcp_close <ip> <port>                 close TCP connection\n"
                 "  <host> sockets                               show transport sockets\n"
+                "  <host> dns_config <ip> [port]                set DNS resolver\n"
+                "  <host> dns_query <name>                      resolve hostname via DNS\n"
+                "  <host> dns_server start [ip] [port]          start local DNS server\n"
+                "  <host> dns_server stop | poll [max]          control DNS server loop\n"
+                "  <host> dns_server add <name> <ip> [ttl]      add A-record to zone\n"
+                "  <host> dns_server remove <name>              remove A-record\n"
+                "  <host> dns_server list                       list zone records\n"
+                "  <host> http_get <url>                        HTTP GET via DNS+TCP\n"
+                "  <host> http_server start [file] [web_root]   start HTTP server :80\n"
+                "  <host> http_server stop | poll [max]         control HTTP server loop\n"
                 "  <host> show interface                        show host interface info\n";
             return;
         }
@@ -286,7 +308,19 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  <host> tcp_send_ooo <ip> <port> <first> <second>\n"
         "  <host> tcp_read <ip> <port> [max_bytes]\n"
         "  <host> tcp_close <ip> <port>\n"
-        "  <host> sockets\n";
+        "  <host> sockets\n"
+        "\n"
+        "Layer 7 DNS / HTTP:\n"
+        "  <host> dns_config <ip> [port]            set DNS resolver\n"
+        "  <host> dns_query <name>                  resolve via configured DNS\n"
+        "  <host> dns_server start [ip] [port]      bind local DNS server\n"
+        "  <host> dns_server stop | poll [max]      control DNS server loop\n"
+        "  <host> dns_server add <name> <ip> [ttl]  add A-record to zone\n"
+        "  <host> dns_server remove <name>          remove A-record\n"
+        "  <host> dns_server list                   show zone records\n"
+        "  <host> http_get <url>                    perform HTTP GET\n"
+        "  <host> http_server start [file] [root]   start static HTTP server :80\n"
+        "  <host> http_server stop | poll [max]     control HTTP server loop\n";
 }
 
 void CLI::cmdCreate(const Tokens& tokens) {
@@ -758,6 +792,188 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
 
     if (action == "sockets") {
         host->printSockets(std::cout);
+        return;
+    }
+
+    if (action == "dns_config") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name()
+                      << " dns_config <ip> [port]\n";
+            return;
+        }
+        std::uint16_t port = 53;
+        if (tokens.size() >= 4) {
+            port = parsePortArgument(tokens[3], "port");
+        }
+        host->setDnsServer(tokens[2], port);
+        return;
+    }
+
+    if (action == "dns_query") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name()
+                      << " dns_query <hostname>\n";
+            return;
+        }
+        DNSClient* client = host->dnsClient();
+        if (client == nullptr) {
+            std::cout << "[" << host->name()
+                      << ":DNS] resolver belum dikonfigurasi"
+                      << " (gunakan 'dns_config <ip>' atau lakukan dhcp_discover dulu).\n";
+            return;
+        }
+        auto resolved = client->resolve(tokens[2]);
+        if (!resolved.has_value()) {
+            std::cout << "[" << host->name() << ":DNS] query "
+                      << tokens[2] << " gagal\n";
+        } else {
+            std::cout << "[" << host->name() << ":DNS] " << tokens[2]
+                      << " -> " << *resolved << "\n";
+        }
+        return;
+    }
+
+    if (action == "dns_server") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name()
+                      << " dns_server <start|stop|add|remove|list|poll> ...\n";
+            return;
+        }
+
+        const std::string& sub = tokens[2];
+        if (sub == "start") {
+            std::string ip = "0.0.0.0";
+            std::uint16_t port = 53;
+            if (tokens.size() >= 4) ip = tokens[3];
+            if (tokens.size() >= 5) port = parsePortArgument(tokens[4], "port");
+            host->dnsServerStart(ip, port);
+            return;
+        }
+
+        if (sub == "stop") {
+            host->dnsServerStop();
+            return;
+        }
+
+        if (sub == "poll") {
+            std::size_t maxDatagrams = 16;
+            if (tokens.size() >= 4) {
+                int parsed = parseIntegerArgument(tokens[3], "max_datagrams");
+                if (parsed <= 0) {
+                    throw std::runtime_error("Invalid max_datagrams: must be positive");
+                }
+                maxDatagrams = static_cast<std::size_t>(parsed);
+            }
+            std::size_t handled = host->dnsServerPoll(maxDatagrams);
+            std::cout << "[" << host->name() << ":DNS] server poll handled "
+                      << handled << " datagram(s)\n";
+            return;
+        }
+
+        if (sub == "add") {
+            if (tokens.size() < 5) {
+                std::cout << "Usage: " << host->name()
+                          << " dns_server add <hostname> <ip> [ttl_seconds]\n";
+                return;
+            }
+            std::uint32_t ttl = 300;
+            if (tokens.size() >= 6) {
+                int parsed = parseIntegerArgument(tokens[5], "ttl_seconds");
+                if (parsed <= 0) {
+                    throw std::runtime_error("Invalid ttl_seconds: must be positive");
+                }
+                ttl = static_cast<std::uint32_t>(parsed);
+            }
+            host->dnsServerAddRecord(tokens[3], tokens[4], ttl);
+            return;
+        }
+
+        if (sub == "remove" || sub == "rm" || sub == "delete") {
+            if (tokens.size() < 4) {
+                std::cout << "Usage: " << host->name()
+                          << " dns_server remove <hostname>\n";
+                return;
+            }
+            host->dnsServerRemoveRecord(tokens[3]);
+            return;
+        }
+
+        if (sub == "list" || sub == "show") {
+            const DNSServer* server = host->dnsServer();
+            if (server == nullptr) {
+                std::cout << "[" << host->name()
+                          << ":DNS] server belum dikonfigurasi\n";
+                return;
+            }
+            const auto& records = server->zone();
+            std::cout << "[" << host->name() << ":DNS] Zone ("
+                      << records.size() << " record"
+                      << (records.size() == 1 ? "" : "s") << ")"
+                      << (server->isRunning() ? " [running]" : " [stopped]")
+                      << "\n";
+            for (const auto& entry : records) {
+                std::cout << "  " << entry.second.hostname
+                          << "  A  " << entry.second.ipAddress
+                          << "  ttl=" << entry.second.ttlSeconds << "s\n";
+            }
+            return;
+        }
+
+        std::cout << "Unknown dns_server action: " << sub << "\n";
+        return;
+    }
+
+    if (action == "http_get") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name()
+                      << " http_get <url>\n";
+            return;
+        }
+        host->httpGet(tokens[2]);
+        return;
+    }
+
+    if (action == "http_server") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << host->name()
+                      << " http_server <start|stop|poll> ...\n";
+            return;
+        }
+
+        const std::string& sub = tokens[2];
+        if (sub == "start") {
+            HTTPServerConfig config;
+            if (tokens.size() >= 4) {
+                config.defaultFile = tokens[3];
+            }
+            if (tokens.size() >= 5) {
+                config.webRoot = tokens[4];
+            }
+            host->httpServerStart(std::move(config));
+            return;
+        }
+
+        if (sub == "stop") {
+            host->httpServerStop();
+            return;
+        }
+
+        if (sub == "poll") {
+            std::size_t maxAccepts = 16;
+            if (tokens.size() >= 4) {
+                int parsed = parseIntegerArgument(tokens[3], "max_accepts");
+                if (parsed <= 0) {
+                    throw std::runtime_error("Invalid max_accepts: must be positive");
+                }
+                maxAccepts = static_cast<std::size_t>(parsed);
+            }
+            std::size_t handled = host->httpServerPoll(maxAccepts);
+            std::cout << "[" << host->name() << ":HTTP] server poll completed "
+                      << handled << " request(s)\n";
+            return;
+        }
+
+        std::cout << "Unknown http_server action: " << sub << "\n";
         return;
     }
 

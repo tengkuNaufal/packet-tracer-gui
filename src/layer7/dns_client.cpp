@@ -136,6 +136,7 @@ std::optional<std::string> DNSClient::resolve(const std::string& hostname) {
     ByteBuffer responseBytes;
     MagiSocketAddress responder;
     for (int attempt = 0; attempt < kDnsRetries && responseBytes.empty(); ++attempt) {
+        hostNode_->runServiceTick();
         auto result = socket.recvFrom(kDnsRecvBufferSize);
         responseBytes = std::move(result.first);
         responder = std::move(result.second);
