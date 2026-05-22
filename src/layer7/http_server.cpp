@@ -9,7 +9,6 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
-#include <unordered_map>
 
 namespace magi {
 
@@ -19,50 +18,12 @@ constexpr std::size_t kReadChunkSize = 4096;
 constexpr std::size_t kMaxRequestBytes = 64 * 1024;
 constexpr std::size_t kMaxIdlePollsWithPartialRequest = 3;
 
-std::string trim(std::string value) {
-    auto isSpace = [](unsigned char c) {
-        return std::isspace(c) != 0;
-    };
-
-    value.erase(value.begin(), std::find_if(value.begin(), value.end(), [&](char c) { 
-        return !isSpace(static_cast<unsigned char>(c)); 
-    }));
-
-    value.erase(std::find_if(value.rbegin(), value.rend(), [&](char c) {
-        return !isSpace(static_cast<unsigned char>(c));
-    }).base(), value.end());
-
-    return value;
-}
-
 std::string lowercase(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
 
     return value;
-}
-
-bool hasCompleteHeaders(const std::string& rawRequest) {
-    return rawRequest.find("\r\n\r\n") != std::string::npos;
-}
-
-ByteBuffer toBytes(const std::string& text) {
-    return ByteBuffer(text.begin(), text.end());
-}
-
-std::string fromBytes(const ByteBuffer& bytes) {
-    return std::string(bytes.begin(), bytes.end());
-}
-
-std::optional<std::string> headerValue(const HTTPRequest& request, const std::string& key) {
-    std::string wanted = lowercase(key);
-    for (const auto& item : request.headers) {
-        if (lowercase(item.first) == wanted) {
-            return item.second;
-        }
-    }
-    return std::nullopt;
 }
 
 std::string statusReason(int statusCode) {
@@ -112,11 +73,17 @@ HTTPResponse makeResponse(int statusCode,
 }
 
 std::string contentTypeForPath(const std::string& path) {
-    if (path.empty() || path == "/") {
+    std::string cleanPath = path;
+    std::size_t query = cleanPath.find('?');
+    if (query != std::string::npos) {
+        cleanPath = cleanPath.substr(0, query);
+    }
+
+    if (cleanPath.empty() || cleanPath == "/") {
         return "text/html; charset=utf-8";
     }
 
-    std::string lower = lowercase(path);
+    std::string lower = lowercase(cleanPath);
 
     auto endsWith = [&](const std::string& suffix) {
         return lower.size() >= suffix.size() &&
@@ -167,104 +134,6 @@ std::string percentDecodePath(const std::string& path) {
     }
 
     return decoded;
-}
-
-HTTPRequest parseRawRequest(const std::string& rawRequest) {
-    std::size_t headerEnd = rawRequest.find("\r\n\r\n");
-    if (headerEnd == std::string::npos) {
-        throw std::invalid_argument("HTTP request headers incomplete");
-    }
-
-    std::istringstream stream(rawRequest.substr(0, headerEnd));
-    std::string line;
-
-    if (!std::getline(stream, line)) {
-        throw std::invalid_argument("empty HTTP request");
-    }
-    if (!line.empty() && line.back() == '\r') {
-        line.pop_back();
-    }
-
-    std::istringstream requestLine(line);
-    HTTPRequest request;
-    std::string extra;
-
-    if (!(requestLine >> request.method >> request.path >> request.version) ||
-        (requestLine >> extra)) {
-        throw std::invalid_argument("invalid request line");
-    }
-
-    if (request.version != "HTTP/1.0" && request.version != "HTTP/1.1") {
-        throw std::invalid_argument("unsupported HTTP version");
-    }
-
-    if (request.path.rfind("http://", 0) == 0) {
-        std::string absolute = request.path.substr(7);
-        std::size_t slash = absolute.find('/');
-        std::string host = slash == std::string::npos ? absolute : absolute.substr(0, slash);
-        request.path = slash == std::string::npos ? "/" : absolute.substr(slash);
-        if (!host.empty()) {
-            request.headers["Host"] = host;
-        }
-    }
-
-    if (request.path.empty() || request.path.front() != '/') {
-        throw std::invalid_argument("request path must be absolute");
-    }
-
-    while (std::getline(stream, line)) {
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
-        }
-        if (line.empty()) {
-            break;
-        }
-
-        std::size_t colon = line.find(':');
-        if (colon == std::string::npos) {
-            throw std::invalid_argument("invalid HTTP header");
-        }
-
-        std::string name = trim(line.substr(0, colon));
-        std::string value = trim(line.substr(colon + 1));
-        if (name.empty()) {
-            throw std::invalid_argument("empty HTTP header name");
-        }
-
-        request.headers[name] = value;
-    }
-
-    if (request.version == "HTTP/1.1" && !headerValue(request, "Host").has_value()) {
-        throw std::invalid_argument("HTTP/1.1 request requires Host header");
-    }
-
-    return request;
-}
-
-std::string buildRawResponse(const HTTPResponse& response) {
-    std::unordered_map<std::string, std::string> headers = response.headers;
-
-    if (headers.count("Content-Length") == 0) {
-        headers["Content-Length"] = std::to_string(response.body.size());
-    }
-    if (headers.count("Connection") == 0) {
-        headers["Connection"] = "close";
-    }
-    if (headers.count("Server") == 0) {
-        headers["Server"] = "MagiHTTP/1.0";
-    }
-
-    std::ostringstream out;
-    out << response.version << " "
-        << response.statusCode << " "
-        << response.reasonPhrase << "\r\n";
-
-    for (const auto& header : headers) {
-        out << header.first << ": " << header.second << "\r\n";
-    }
-
-    out << "\r\n" << response.body;
-    return out.str();
 }
 
 void closeQuietly(MagiSocket& socket, const std::string& context) {
@@ -397,10 +266,10 @@ bool HTTPServer::acceptPendingConnection() {
 
 bool HTTPServer::processConnection(ConnectionState& connection) {
     try {
-        if (!hasCompleteHeaders(connection.receiveBuffer)) {
+        if (!HTTPMessage::hasCompleteHeaders(connection.receiveBuffer)) {
             ByteBuffer chunk = connection.socket.recv(kReadChunkSize);
             if (!chunk.empty()) {
-                connection.receiveBuffer += fromBytes(chunk);
+                connection.receiveBuffer += HTTPMessage::fromBytes(chunk);
                 connection.idlePolls = 0;
             } else {
                 if (!connection.receiveBuffer.empty() &&
@@ -410,7 +279,8 @@ bool HTTPServer::processConnection(ConnectionState& connection) {
                     request.path = "-";
 
                     HTTPResponse response = makeResponse(400, defaultBody(400));
-                    connection.socket.send(toBytes(buildRawResponse(response)));
+                    connection.socket.send(
+                        HTTPMessage::toBytes(HTTPMessage::buildResponse(response)));
                     logRequest(connection.peer, request, response);
                     closeQuietly(connection.socket,
                                  "[" + hostNode_->name() + ":HTTP] connection cleanup");
@@ -426,14 +296,15 @@ bool HTTPServer::processConnection(ConnectionState& connection) {
             request.path = "-";
 
             HTTPResponse response = makeResponse(400, defaultBody(400));
-            connection.socket.send(toBytes(buildRawResponse(response)));
+            connection.socket.send(
+                HTTPMessage::toBytes(HTTPMessage::buildResponse(response)));
             logRequest(connection.peer, request, response);
             closeQuietly(connection.socket,
                          "[" + hostNode_->name() + ":HTTP] connection cleanup");
             return true;
         }
 
-        if (!hasCompleteHeaders(connection.receiveBuffer)) {
+        if (!HTTPMessage::hasCompleteHeaders(connection.receiveBuffer)) {
             return false;
         }
 
@@ -441,7 +312,7 @@ bool HTTPServer::processConnection(ConnectionState& connection) {
         HTTPResponse response;
 
         try {
-            request = parseRawRequest(connection.receiveBuffer);
+            request = HTTPMessage::parseRequest(connection.receiveBuffer);
             response = handleRequest(request);
         } catch (const std::exception& ex) {
             request.method = "-";
@@ -455,7 +326,8 @@ bool HTTPServer::processConnection(ConnectionState& connection) {
                       << ex.what() << "\n";
         }
 
-        connection.socket.send(toBytes(buildRawResponse(response)));
+        connection.socket.send(
+            HTTPMessage::toBytes(HTTPMessage::buildResponse(response)));
         logRequest(connection.peer, request, response);
         closeQuietly(connection.socket,
                      "[" + hostNode_->name() + ":HTTP] connection cleanup");
@@ -479,7 +351,8 @@ HTTPResponse HTTPServer::handleRequest(const HTTPRequest& request) {
         return response;
     }
 
-    if (request.version == "HTTP/1.1" && !headerValue(request, "Host").has_value()) {
+    if (request.version == "HTTP/1.1" &&
+        !HTTPMessage::hasHeader(request.headers, "Host")) {
         return makeResponse(400, defaultBody(400));
     }
 
