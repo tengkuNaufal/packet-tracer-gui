@@ -1,0 +1,39 @@
+{
+  "hosts": [
+    {
+      "name": "NET",
+      "ip_address": "10.10.10.1/24",
+      "default_gateway": "10.10.10.1"
+    },
+    {
+      "name": "WEB",
+      "ip_address": "10.10.10.2/24",
+      "default_gateway": "10.10.10.1"
+    },
+    {
+      "name": "PC1"
+    },
+    {
+      "name": "PC2"
+    }
+  ],
+  "switches": [
+    {
+      "name": "SW1",
+      "num_ports": 8,
+      "vlans": [
+        { "port": 1, "mode": "access", "vlan_id": 10 },
+        { "port": 2, "mode": "access", "vlan_id": 10 },
+        { "port": 3, "mode": "access", "vlan_id": 10 },
+        { "port": 4, "mode": "access", "vlan_id": 10 }
+      ]
+    }
+  ],
+  "routers": [],
+  "links": [
+    { "endpoints": ["NET", "SW1:1"], "delay": 1 },
+    { "endpoints": ["WEB", "SW1:2"], "delay": 1 },
+    { "endpoints": ["PC1", "SW1:3"], "delay": 1 },
+    { "endpoints": ["PC2", "SW1:4"], "delay": 1 }
+  ]
+}
