@@ -116,6 +116,7 @@ public:
                            const std::string& destination);
 
     void print(std::ostream& out) const;
+    void exportVisualization(const std::string& filename) const;
 
     void save(const std::string& filename) const;
     void load(const std::string& filename);

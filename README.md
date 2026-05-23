@@ -9,6 +9,7 @@ Dibangun dari nol menggunakan **C++17** tanpa API jaringan bawaan OS.
 
 - C++ compiler dengan dukungan C++17, misalnya `g++`
 - `make`
+- Graphviz (`dot`) untuk command bonus `visualize`
 - Windows PowerShell, Linux shell, Git Bash, MSYS2, atau environment lain yang bisa menjalankan `make`.
 
 ## Cara Menjalankan
@@ -248,6 +249,7 @@ link <device1[:port]> <device2[:port]> [delay_ms]
 unlink <device1[:port]> <device2[:port]>
 topology
 show <topology|hosts|switches|routers|links|applications>
+visualize [filename.svg|.png]
 save [filename]
 load [filename]
 clear / cls
