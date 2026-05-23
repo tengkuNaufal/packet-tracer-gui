@@ -183,6 +183,7 @@ bool CLI::dispatch(const Tokens& tokens) {
     if (head == "save")                    { cmdSave(tokens);     return true; }
     if (head == "load")                    { cmdLoad(tokens);     return true; }
     if (head == "show")                    { cmdShow(tokens);     return true; }
+    if (head == "visualize")               { cmdVisualize(tokens); return true; }
     if (head == "clear" || head == "cls")  { cmdClear();          return true; }
     if (head == "version")                 { cmdVersion();        return true; }
 
@@ -268,6 +269,7 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  unlink <dev1[:port]> <dev2[:port]>\n"
         "  topology                                 list nodes, links, applications\n"
         "  show <topology|hosts|switches|routers|links|applications>\n"
+        "  visualize [filename.svg|.png]             export Graphviz-rendered topology\n"
         "  save  [filename]                         (default: topology.json)\n"
         "  load  [filename]                         (default: topology.json)\n"
         "  clear | cls                              clear screen\n"
@@ -466,6 +468,12 @@ void CLI::cmdShow(const Tokens& tokens) {
     }
 
     std::cout << "Unknown 'show' target: " << what << "\n";
+}
+
+void CLI::cmdVisualize(const Tokens& tokens) {
+    std::string filename = (tokens.size() >= 2) ? tokens[1] : "topology.svg";
+    topology_->exportVisualization(filename);
+    std::cout << "Exported topology visualization to " << filename << "\n";
 }
 
 void CLI::cmdClear() {

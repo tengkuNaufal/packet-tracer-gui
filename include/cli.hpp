@@ -37,6 +37,7 @@ private:
     void cmdSave(const Tokens& tokens);
     void cmdLoad(const Tokens& tokens);
     void cmdShow(const Tokens& tokens);
+    void cmdVisualize(const Tokens& tokens);
     void cmdClear();
     void cmdVersion();
 

@@ -11,8 +11,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <ostream>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -156,6 +160,172 @@ std::string formatEndpoint(const Interface* iface) {
         return iface->node()->name();
     }
     return iface->node()->name() + ":" + std::to_string(iface->portNumber());
+}
+
+std::string dotEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char ch : text) {
+        switch (ch) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': break;
+            default: out += ch; break;
+        }
+    }
+    return out;
+}
+
+std::string dotHtmlEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char ch : text) {
+        switch (ch) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&apos;"; break;
+            default: out += ch; break;
+        }
+    }
+    return out;
+}
+
+std::string dotId(const std::string& name, const std::string& suffix) {
+    std::string id = "node_";
+    for (char ch : name) {
+        if (std::isalnum(static_cast<unsigned char>(ch))) {
+            id.push_back(ch);
+        } else {
+            id.push_back('_');
+        }
+    }
+    id += "_" + suffix;
+    return id;
+}
+
+std::string dotQuoted(const std::string& text) {
+    return "\"" + dotEscape(text) + "\"";
+}
+
+std::string shellQuoted(const std::string& text) {
+    std::string out = "\"";
+    for (char ch : text) {
+        if (ch == '"') {
+            out += "\\\"";
+        } else {
+            out += ch;
+        }
+    }
+    out += '"';
+    return out;
+}
+
+std::string lowercase(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+std::string extensionOf(const std::string& filename) {
+    std::size_t dot = filename.find_last_of('.');
+    if (dot == std::string::npos) return "";
+    return lowercase(filename.substr(dot + 1));
+}
+
+bool graphvizDotAvailable() {
+#ifdef _WIN32
+    return std::system("dot -V >NUL 2>NUL") == 0;
+#else
+    return std::system("dot -V >/dev/null 2>&1") == 0;
+#endif
+}
+
+const char* iconLabel(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "H";
+        case NodeType::Switch:
+            return "SW";
+        case NodeType::Router:
+            return "R";
+    }
+    return "?";
+}
+
+const char* graphvizShape(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "circle";
+        case NodeType::Switch:
+            return "box";
+        case NodeType::Router:
+            return "hexagon";
+    }
+    return "ellipse";
+}
+
+const char* graphvizFill(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "#e8f5e9";
+        case NodeType::Switch:
+            return "#e3f2fd";
+        case NodeType::Router:
+            return "#fff3e0";
+    }
+    return "#f5f5f5";
+}
+
+const char* graphvizStroke(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "#2e7d32";
+        case NodeType::Switch:
+            return "#1565c0";
+        case NodeType::Router:
+            return "#ef6c00";
+    }
+    return "#616161";
+}
+
+const char* graphvizText(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "#1b5e20";
+        case NodeType::Switch:
+            return "#0d47a1";
+        case NodeType::Router:
+            return "#bf360c";
+    }
+    return "#263238";
+}
+
+const char* graphvizIconStyle(NodeType type) {
+    if (type == NodeType::Switch) {
+        return "rounded,filled";
+    }
+    return "filled";
+}
+
+std::string htmlInfoLabel(const std::vector<std::string>& lines) {
+    std::ostringstream html;
+    html << "<<TABLE BORDER=\"0\" CELLBORDER=\"0\" CELLSPACING=\"0\" CELLPADDING=\"4\">";
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        html << "<TR><TD ALIGN=\"LEFT\">";
+        if (i == 0) {
+            html << "<B>" << dotHtmlEscape(lines[i]) << "</B>";
+        } else {
+            html << "<FONT POINT-SIZE=\"10\">"
+                 << dotHtmlEscape(lines[i])
+                 << "</FONT>";
+        }
+        html << "</TD></TR>";
+    }
+    html << "</TABLE>>";
+    return html.str();
 }
 
 } // namespace
@@ -662,6 +832,168 @@ void Topology::print(std::ostream& out) const {
                 << ":" << app.port << '\n';
         }
     }
+}
+
+void Topology::exportVisualization(const std::string& filename) const {
+    std::string extension = extensionOf(filename);
+    if (extension != "svg" && extension != "png") {
+        throw std::runtime_error(
+            "Unsupported visualization format: expected .svg or .png");
+    }
+    if (!graphvizDotAvailable()) {
+        throw std::runtime_error(
+            "Graphviz 'dot' is required for visualize. Install Graphviz and "
+            "make sure 'dot' is available in PATH.");
+    }
+
+    const std::string dotFilename = filename + ".dot.tmp";
+    std::ofstream out(dotFilename);
+    if (!out.is_open()) {
+        throw std::runtime_error("Cannot write Graphviz DOT file: " + dotFilename);
+    }
+
+    auto allNodes = hosts();
+    auto switchList = switches();
+    auto routerList = routers();
+    allNodes.insert(allNodes.end(), switchList.begin(), switchList.end());
+    allNodes.insert(allNodes.end(), routerList.begin(), routerList.end());
+
+    auto infoLinesFor = [&](const Node* node) {
+        std::vector<std::string> lines;
+        lines.push_back(node->name());
+
+        if (node->type() == NodeType::Host) {
+            const auto* meta = hostMeta(node->name());
+            if (meta && !meta->ipAddress.empty()) {
+                lines.push_back("IP " + meta->ipAddress);
+            }
+            if (meta && !meta->defaultGateway.empty()) {
+                lines.push_back("GW " + meta->defaultGateway);
+            }
+            if (Interface* iface = node->getInterface(1)) {
+                lines.push_back("MAC " + iface->macAddress());
+            }
+            return lines;
+        }
+
+        if (node->type() == NodeType::Switch) {
+            const auto* meta = switchMeta(node->name());
+            int numPorts = meta ? meta->numPorts : 0;
+            lines.push_back("Ports " + std::to_string(numPorts));
+
+            int shown = 0;
+            for (int port = 1; port <= numPorts; ++port) {
+                Interface* iface = node->getInterface(port);
+                if (iface == nullptr || !iface->isConnected()) continue;
+                lines.push_back("p" + std::to_string(port) + " " +
+                                iface->macAddress());
+                ++shown;
+                if (shown == 3) break;
+            }
+            if (shown == 3) {
+                lines.push_back("...");
+            }
+            return lines;
+        }
+
+        const auto* meta = routerMeta(node->name());
+        if (meta) {
+            for (const auto& cfg : meta->interfaces) {
+                lines.push_back("p" + std::to_string(cfg.port) +
+                                " " + cfg.ipAddress +
+                                " VLAN " + vlanLabel(cfg.vlanId));
+            }
+            lines.push_back("Routes " +
+                            std::to_string(meta->routingTable.size()));
+        }
+        return lines;
+    };
+
+    out << "graph MagiTopology {\n";
+    out << "  graph [\n";
+    out << "    bgcolor=\"#fafafa\",\n";
+    out << "    label=\"Magi Topology\\n" << allNodes.size()
+        << " node(s), " << links_.size() << " link(s)\",\n";
+    out << "    labelloc=t,\n";
+    out << "    fontname=\"Arial Bold\",\n";
+    out << "    fontsize=24,\n";
+    out << "    fontcolor=\"#263238\",\n";
+    out << "    overlap=false,\n";
+    out << "    splines=true,\n";
+    out << "    sep=\"+34\",\n";
+    out << "    pad=0.45,\n";
+    out << "    nodesep=0.9,\n";
+    out << "    ranksep=1.15,\n";
+    out << "    outputorder=edgesfirst\n";
+    out << "  ];\n";
+    out << "  node [fontname=\"Arial\", margin=0.06];\n";
+    out << "  edge [fontname=\"Arial\", fontsize=10, color=\"#78909c\", "
+        << "fontcolor=\"#37474f\", penwidth=1.7];\n\n";
+
+    for (const Node* node : allNodes) {
+        NodeType type = node->type();
+        std::string iconId = dotId(node->name(), "icon");
+        std::string infoId = dotId(node->name(), "info");
+
+        out << "  " << dotQuoted(iconId) << " ["
+            << "shape=" << graphvizShape(type)
+            << ", label=" << dotQuoted(iconLabel(type))
+            << ", width=0.82, height=0.82, fixedsize=true"
+            << ", fontsize=22, fontname=\"Arial Bold\""
+            << ", fontcolor=\"" << graphvizText(type) << "\""
+            << ", fillcolor=\"" << graphvizFill(type) << "\""
+            << ", color=\"" << graphvizStroke(type) << "\""
+            << ", penwidth=2.2, style=\"" << graphvizIconStyle(type) << "\""
+            << ", tooltip=" << dotQuoted(node->name())
+            << "];\n";
+
+        out << "  " << dotQuoted(infoId) << " ["
+            << "shape=box, style=\"rounded,filled\""
+            << ", fillcolor=\"#ffffff\", color=\"#cfd8dc\""
+            << ", penwidth=1.1, margin=\"0.08,0.05\""
+            << ", label=" << htmlInfoLabel(infoLinesFor(node))
+            << "];\n";
+
+        out << "  " << dotQuoted(iconId) << " -- " << dotQuoted(infoId)
+            << " [style=invis, weight=30, len=0.35];\n\n";
+    }
+
+    for (const auto& link : links_) {
+        Interface* a = link->interfaceA();
+        Interface* b = link->interfaceB();
+        if (!a || !b) continue;
+
+        std::string aIcon = dotId(a->node()->name(), "icon");
+        std::string bIcon = dotId(b->node()->name(), "icon");
+        std::string endpointA = formatEndpoint(a);
+        std::string endpointB = formatEndpoint(b);
+
+        out << "  " << dotQuoted(aIcon) << " -- " << dotQuoted(bIcon)
+            << " [label=<"
+            << dotHtmlEscape(endpointA)
+            << " &lt;-&gt; "
+            << dotHtmlEscape(endpointB)
+            << "<BR/><FONT POINT-SIZE=\"9\">delay="
+            << link->delayMs()
+            << "ms</FONT>>"
+            << ", tooltip=" << dotQuoted(endpointA + " <-> " + endpointB)
+            << ", len=1.8];\n";
+    }
+
+    out << "}\n";
+    out.close();
+
+    std::string command = "dot -Kneato -T" + extension + " " +
+                          shellQuoted(dotFilename) + " -o " +
+                          shellQuoted(filename);
+    int status = std::system(command.c_str());
+    if (status != 0) {
+        throw std::runtime_error(
+            "Graphviz 'dot' is required for visualize. Install Graphviz and "
+            "make sure 'dot' is available in PATH.");
+    }
+
+    std::remove(dotFilename.c_str());
 }
 
 void Topology::save(const std::string& filename) const {
