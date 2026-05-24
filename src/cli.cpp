@@ -264,6 +264,8 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <router> show arp                            show ARP cache\n"
                 "  <router> arp                                 show ARP cache\n"
                 "  <router> arp -d                              clear ARP cache\n"
+                "  <router> ip address <port> <ip/cidr> [vlan]  add routed interface\n"
+                "  <router> ip address remove <port>            remove routed interface\n"
                 "  <router> acl add permit|deny <src> <dst> [proto] [src_port] [dst_port]\n"
                 "  <router> acl show                            show ACL rules\n"
                 "  <router> acl clear                           clear ACL rules\n"
@@ -1215,9 +1217,60 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
             router->printRoutingTable(std::cout);
             return;
         }
+        if (tokens.size() >= 3 && tokens[2] == "address") {
+            // ip address <port> <ip/cidr> [vlan]            -> add interface
+            // ip address remove <port>                      -> remove interface
+            if (tokens.size() >= 5 && tokens[3] == "remove") {
+                int port = parseIntegerArgument(tokens[4], "port");
+                bool removed = router->removeRoutedInterface(port);
+                if (removed) {
+                    std::cout << "[" << router->name()
+                              << "] interface removed: port=" << port << "\n";
+                    broadcastRipUpdates("ip address remove");
+                } else {
+                    std::cout << "[" << router->name()
+                              << "] no interface on port " << port << "\n";
+                }
+                return;
+            }
+            if (tokens.size() < 5) {
+                std::cout << "Usage: " << router->name()
+                          << " ip address <port> <ip/cidr> [vlan]\n   or: "
+                          << router->name()
+                          << " ip address remove <port>\n";
+                return;
+            }
+            int port = parseIntegerArgument(tokens[3], "port");
+            std::string ipCidr = tokens[4];
+            int vlanId = EthernetFrame::kNoVlan;
+            if (tokens.size() >= 6) {
+                int parsed = parseIntegerArgument(tokens[5], "vlan");
+                if (parsed != 0) {
+                    vlanId = parsed;
+                }
+            }
+            try {
+                router->addRoutedInterface(port, ipCidr, vlanId);
+            } catch (const std::exception& e) {
+                std::cout << "[" << router->name()
+                          << "] ip address failed: " << e.what() << "\n";
+                return;
+            }
+            std::cout << "[" << router->name()
+                      << "] interface added: port=" << port
+                      << " ip=" << ipCidr;
+            if (vlanId != EthernetFrame::kNoVlan) {
+                std::cout << " vlan=" << vlanId;
+            }
+            std::cout << "\n";
+            broadcastRipUpdates("ip address");
+            return;
+        }
         std::cout << "Usage: " << router->name()
-                  << " ip route   |  " << router->name()
-                  << " ip route add <dest/cidr> <next_hop|0.0.0.0> <port> [vlan]\n";
+                  << " ip route\n   or: " << router->name()
+                  << " ip route add <dest/cidr> <next_hop|0.0.0.0> <port> [vlan]\n   or: "
+                  << router->name()
+                  << " ip address <port> <ip/cidr> [vlan]\n";
         return;
     }
 
