@@ -566,6 +566,15 @@ bool Topology::unlink(const std::string& deviceA, int portA,
         });
     if (it == links_.end()) return false;
 
+    auto purgeRouterRipRoutes = [](Interface* iface) {
+        if (!iface || !iface->node()) return;
+        if (iface->node()->type() != NodeType::Router) return;
+        auto* router = static_cast<Router*>(iface->node());
+        router->purgeRipRoutesForInterface(iface->portNumber());
+    };
+    purgeRouterRipRoutes(ifaceA);
+    purgeRouterRipRoutes(ifaceB);
+
     (*it)->disconnect();
     links_.erase(it);
     return true;

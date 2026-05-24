@@ -269,7 +269,9 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <router> acl clear                           clear ACL rules\n"
                 "  <router> nat inside <port>                   mark NAT inside interface\n"
                 "  <router> nat outside <port>                  mark NAT outside interface\n"
-                "  <router> nat show                            show NAT/PAT table\n";
+                "  <router> nat show                            show NAT/PAT table\n"
+                "  <router> rip show                            show RIP local/learned routes\n"
+                "  <router> rip update                          broadcast RIP update\n";
             return;
         }
     }
@@ -297,6 +299,8 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  <router> route                   show routing table (LPM)\n"
         "  <router> show ip interface brief show IP/CIDR per port\n"
         "  <router> arp [-d]                show or clear router ARP cache\n"
+        "  <router> rip show                show RIP local/learned routes\n"
+        "  <router> rip update              broadcast RIP update\n"
         "  <router> acl add permit|deny <src_ip/mask> <dst_ip/mask> [proto] [src_port] [dst_port]\n"
         "  <router> acl show | clear        inspect or clear ACL rules\n"
         "  <router> nat inside <port>       mark private-side interface\n"
@@ -441,6 +445,7 @@ void CLI::cmdLink(const Tokens& tokens) {
     std::cout << "Linked " << a->node()->name() << ":" << a->portNumber()
               << " <-> " << b->node()->name() << ":" << b->portNumber()
               << " (delay=" << delay << "ms, mtu=" << mtu << "B)\n";
+    broadcastRipUpdates("link");
 }
 
 void CLI::cmdUnlink(const Tokens& tokens) {
@@ -451,6 +456,7 @@ void CLI::cmdUnlink(const Tokens& tokens) {
     bool ok = topology_->unlink(tokens[1], tokens[2]);
     if (ok) {
         std::cout << "Unlinked " << tokens[1] << " <-> " << tokens[2] << "\n";
+        broadcastRipUpdates("unlink");
     } else {
         std::cout << "No matching link found between "
                   << tokens[1] << " and " << tokens[2] << "\n";
@@ -1190,6 +1196,20 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
         return;
     }
 
+    if (action == "rip") {
+        if (tokens.size() >= 3 && tokens[2] == "show") {
+            router->printRipTable(std::cout);
+            return;
+        }
+        if (tokens.size() >= 3 && tokens[2] == "update") {
+            router->sendRipUpdate();
+            return;
+        }
+        std::cout << "Usage: " << router->name()
+                  << " rip <show|update>\n";
+        return;
+    }
+
     if (action == "ip") {
         if (tokens.size() >= 3 && tokens[2] == "route") {
             router->printRoutingTable(std::cout);
@@ -1555,6 +1575,18 @@ void CLI::cmdHostTraceroute(Host* host, const Tokens& tokens) {
         std::cout << "\nTrace complete.\n";
     }
     std::cout << std::flush;
+}
+
+void CLI::broadcastRipUpdates(const std::string& reason) const {
+    std::vector<Node*> routers = topology_->routers();
+    if (routers.empty()) return;
+
+    std::cout << "[RIP] Auto update after " << reason << "\n";
+    for (Node* node : routers) {
+        auto* router = dynamic_cast<Router*>(node);
+        if (!router) continue;
+        router->sendRipUpdate();
+    }
 }
 
 } // namespace magi
