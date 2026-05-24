@@ -239,10 +239,24 @@ const std::vector<RIPLearnedRoute>& Router::ripRoutes() const {
 }
 
 std::vector<RIPEntry> Router::ripAdvertisedRoutes() const {
+    return ripAdvertisedRoutesForInterface(0, EthernetFrame::kNoVlan);
+}
+
+std::vector<RIPEntry> Router::ripAdvertisedRoutesForInterface(int outPort,
+                                                              int outVlanId) const {
     std::vector<RIPEntry> entries;
     entries.reserve(routeRecords_.size());
 
     for (const auto& record : routeRecords_) {
+        bool splitHorizonSuppressed =
+            outPort > 0 &&
+            record.source == RouteSource::Rip &&
+            record.entry.outInterface == outPort &&
+            record.entry.vlanId == outVlanId;
+        if (splitHorizonSuppressed) {
+            continue;
+        }
+
         RIPEntry entry;
         entry.destinationNetwork = record.entry.destinationCidr;
         entry.prefixLen = record.entry.prefixLen;
@@ -351,10 +365,6 @@ void Router::printRipTable(std::ostream& out) const {
 }
 
 void Router::sendRipUpdate() {
-    std::vector<RIPEntry> entries = ripAdvertisedRoutes();
-    RIPMessage message = RIPMessage::response(std::move(entries));
-    ByteBuffer ripPayload = message.toBytes();
-
     std::size_t sent = 0;
     for (const auto& routedInterface : interfaces_) {
         Interface* iface = getInterface(routedInterface.port);
@@ -367,6 +377,12 @@ void Router::sendRipUpdate() {
         if (sourceIp.empty()) {
             continue;
         }
+
+        std::vector<RIPEntry> entries =
+            ripAdvertisedRoutesForInterface(routedInterface.port,
+                                            routedInterface.vlanId);
+        RIPMessage message = RIPMessage::response(std::move(entries));
+        ByteBuffer ripPayload = message.toBytes();
 
         UDPDatagram udp(kRIPPort, kRIPPort, ripPayload);
         udp.recomputeChecksum(sourceIp, kLimitedBroadcastIp);
@@ -398,6 +414,47 @@ void Router::sendRipUpdate() {
     if (sent == 0) {
         std::cout << "[" << name()
                   << ":RIP] no connected routed interface to broadcast update\n";
+    }
+}
+
+void Router::purgeRipRoutesForInterface(int port, int vlanId) {
+    auto matchesInterface = [port, vlanId](int routePort, int routeVlanId) {
+        if (routePort != port) return false;
+        return vlanId == EthernetFrame::kNoVlan || routeVlanId == vlanId;
+    };
+
+    std::size_t oldLearnedSize = ripRoutes_.size();
+    ripRoutes_.erase(
+        std::remove_if(ripRoutes_.begin(), ripRoutes_.end(),
+            [&](const RIPLearnedRoute& route) {
+                return matchesInterface(route.learnedInterface,
+                                        route.learnedVlanId);
+            }),
+        ripRoutes_.end());
+
+    std::size_t oldRecordSize = routeRecords_.size();
+    routeRecords_.erase(
+        std::remove_if(routeRecords_.begin(), routeRecords_.end(),
+            [&](const RouterRouteRecord& record) {
+                return record.source == RouteSource::Rip &&
+                       matchesInterface(record.entry.outInterface,
+                                        record.entry.vlanId);
+            }),
+        routeRecords_.end());
+
+    std::size_t removedLearned = oldLearnedSize - ripRoutes_.size();
+    std::size_t removedRecords = oldRecordSize - routeRecords_.size();
+    if (removedRecords > 0) {
+        rebuildRoutingTableFromRecords();
+    }
+    if (removedLearned > 0 || removedRecords > 0) {
+        std::cout << "[" << name() << ":RIP] purged "
+                  << removedLearned << " learned route(s) on port "
+                  << port;
+        if (vlanId != EthernetFrame::kNoVlan) {
+            std::cout << " VLAN " << vlanId;
+        }
+        std::cout << "\n";
     }
 }
 

@@ -51,6 +51,7 @@ private:
     void cmdHostTraceroute(Host* host, const Tokens& tokens);
 
     void printRouter(Node* router) const;
+    void broadcastRipUpdates(const std::string& reason) const;
 
     std::unique_ptr<Topology> topology_;
 };

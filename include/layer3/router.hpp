@@ -76,6 +76,7 @@ public:
     std::vector<RIPEntry> ripAdvertisedRoutes() const;
     void printRipTable(std::ostream& out) const;
     void sendRipUpdate();
+    void purgeRipRoutesForInterface(int port, int vlanId = -1);
 
     bool hasArpEntry(const std::string& ipAddress) const;
     std::string lookupArp(const std::string& ipAddress) const;
@@ -135,6 +136,8 @@ private:
                          int vlanId);
     void rebuildRoutingTableFromRecords();
     bool hasNonRipRouteTo(const std::string& destinationCidr) const;
+    std::vector<RIPEntry> ripAdvertisedRoutesForInterface(int outPort,
+                                                          int outVlanId) const;
     void upsertRipRouteRecord(const RIPLearnedRoute& learned);
     void removeRipRouteRecord(const std::string& destinationCidr,
                               const std::string& nextHopIp);

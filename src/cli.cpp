@@ -429,6 +429,7 @@ void CLI::cmdLink(const Tokens& tokens) {
     std::cout << "Linked " << a->node()->name() << ":" << a->portNumber()
               << " <-> " << b->node()->name() << ":" << b->portNumber()
               << " (delay=" << delay << "ms, mtu=" << mtu << "B)\n";
+    broadcastRipUpdates("link");
 }
 
 void CLI::cmdUnlink(const Tokens& tokens) {
@@ -439,6 +440,7 @@ void CLI::cmdUnlink(const Tokens& tokens) {
     bool ok = topology_->unlink(tokens[1], tokens[2]);
     if (ok) {
         std::cout << "Unlinked " << tokens[1] << " <-> " << tokens[2] << "\n";
+        broadcastRipUpdates("unlink");
     } else {
         std::cout << "No matching link found between "
                   << tokens[1] << " and " << tokens[2] << "\n";
@@ -1453,6 +1455,18 @@ void CLI::cmdHostTraceroute(Host* host, const Tokens& tokens) {
         std::cout << "\nTrace complete.\n";
     }
     std::cout << std::flush;
+}
+
+void CLI::broadcastRipUpdates(const std::string& reason) const {
+    std::vector<Node*> routers = topology_->routers();
+    if (routers.empty()) return;
+
+    std::cout << "[RIP] Auto update after " << reason << "\n";
+    for (Node* node : routers) {
+        auto* router = dynamic_cast<Router*>(node);
+        if (!router) continue;
+        router->sendRipUpdate();
+    }
 }
 
 } // namespace magi
