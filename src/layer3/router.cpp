@@ -77,8 +77,9 @@ ACLPacketInfo aclInfoFromPacket(const IPv4Packet& packet) {
             info.sourcePort = udp.sourcePort;
             info.destinationPort = udp.destinationPort;
         }
-    } catch (const std::exception&) {
-        // Malformed L4 payloads can still be filtered by IP/protocol rules.
+    } catch (const std::exception& e) {
+        std::cout << "[ACL] L4 header parse failed: " << e.what()
+                  << " (falling back to IP/protocol matching)\n";
     }
 
     return info;
