@@ -123,6 +123,23 @@ class HttpServerState:
 
 
 @dataclass
+class RipRoute:
+    """One row from a router's RIPv2 advertised or learned route list."""
+    destination: str
+    next_hop: str
+    metric: int
+    learned_from: str = ""    # only set for learned routes
+    iface: str = ""           # "<port>" or "<port>.<vlan>" — learned only
+
+
+@dataclass
+class RouterRipState:
+    """Mirror of a router's `rip show` output, populated by log scraping."""
+    advertised: List[RipRoute] = field(default_factory=list)
+    learned: List[RipRoute] = field(default_factory=list)
+
+
+@dataclass
 class HostServiceState:
     """All Layer 7 state we mirror per host for the GUI."""
     dhcp_server: DhcpServerState = field(default_factory=DhcpServerState)

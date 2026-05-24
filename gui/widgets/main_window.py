@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -31,7 +32,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ..backend.simulator import SimulatorBackend
-from ..model.topology import HostServiceState, Topology
+from ..model.topology import HostServiceState, RipRoute, RouterRipState, Topology
 from .canvas import CanvasView
 from .console_panel import ConsolePanel
 from .device_item import (
@@ -59,6 +60,15 @@ _UDP_SEND_CMD_RE = re.compile(r"^([A-Za-z0-9_\-]+)\s+udp_send\b")
 # "[IP] Fragment N: offset=X" line per piece. We count the pieces so the
 # canvas can spawn one envelope per fragment.
 _IP_FRAGMENT_LINE_RE = re.compile(r"\[IP\]\s+Fragment\s+\d+:")
+
+# RIP wiring: the simulator emits "[RIP] Auto update after link" /
+# "[RIP] Auto update after unlink" whenever the topology changes, then
+# each router prints "[Rn] RIP Table (RIPv2)" when `rip show` is run.
+_RIP_AUTO_UPDATE_RE = re.compile(r"\[RIP\]\s+Auto update after\s+(\S+)")
+_RIP_SHOW_CMD_RE = re.compile(r"^([A-Za-z0-9_\-]+)\s+rip\s+show", re.IGNORECASE)
+_RIP_TABLE_HEADER_RE = re.compile(r"\[([^\]]+)\]\s+RIP Table")
+_RIP_LOCAL_SECTION_RE = re.compile(r"Local routes ready to advertise")
+_RIP_LEARNED_SECTION_RE = re.compile(r"Learned RIP routes")
 
 # Topology-mutating commands we mirror onto the canvas so console-typed
 # commands keep the GUI state in sync with the simulator.
@@ -193,6 +203,8 @@ class MainWindow(QMainWindow):
         self.props.command_requested.connect(self._dispatch_command)
         self.props.cable_changed.connect(self._on_cable_changed)
         self.props.unlink_requested.connect(self._on_request_unlink)
+        self.props.interface_add_requested.connect(self._on_interface_add)
+        self.props.interface_remove_requested.connect(self._on_interface_remove)
         props_dock = QDockWidget("Inspector", self)
         props_dock.setObjectName("PropertiesDock")
         props_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
@@ -232,6 +244,16 @@ class MainWindow(QMainWindow):
         # so we can re-render with the same artwork (e.g. Firewall, Hub) when
         # the topology is reloaded from disk.
         self._device_subtypes: Dict[str, str] = {}
+        # Per-router RIPv2 state mirrored from `rip show` output.
+        self._rip_states: Dict[str, RouterRipState] = {}
+        # Whenever the simulator prints "[RIP] Auto update after link/unlink"
+        # we flip this dirty bit; the next command_done re-fetches RIP
+        # tables on every router so the inspector stays in sync.
+        self._rip_dirty: bool = False
+        # Flipped to True when the simulator reports it doesn't know the
+        # `rip` action (i.e. the binary was built before the RIPv2 CLI
+        # landed). Stops the auto-refresh from spamming failing commands.
+        self._rip_supported: bool = True
 
         self._refresh_overview()
         self._refresh_topology_label()
@@ -479,6 +501,8 @@ class MainWindow(QMainWindow):
     def _on_log_line(self, line: str) -> None:
         self.console.append_log(line)
         self._scrape_l7_state(line)
+        if _RIP_AUTO_UPDATE_RE.search(line):
+            self._rip_dirty = True
 
     def _on_command_done(self, command: str, lines: List[str]) -> None:
         self.props.set_last_command(command, status="ok")
@@ -549,6 +573,97 @@ class MainWindow(QMainWindow):
                 info["dst_port"] = tokens[3]
             self.canvas.animate_l7_flow_from_log(lines, "udp", label="UDP",
                                                  packet_info=info)
+
+        # RIP wiring -------------------------------------------------------
+        # Older simulator binaries don't know the `rip` action. If the
+        # response says so, latch it off so we stop firing background
+        # refreshes (which would only echo the same error over and over).
+        if any("action 'rip' is not supported" in ln for ln in lines):
+            if self._rip_supported:
+                self._rip_supported = False
+                self._rip_dirty = False
+                self.console.append_system(
+                    "# RIP not supported by this simulator binary —"
+                    " auto-refresh disabled. Rebuild with `make` to enable.")
+            return
+
+        # Parse a `<r> rip show` payload (whether the user typed it, the
+        # inspector "Refresh now" button issued it, or our auto-refresh fired
+        # it after a link/unlink) and push the table into the inspector.
+        rip_match = _RIP_SHOW_CMD_RE.match(command)
+        if rip_match:
+            parsed = self._parse_rip_show(lines)
+            if parsed is not None:
+                router_name, state = parsed
+                self._rip_states[router_name] = state
+                ts = datetime.datetime.now().strftime("%H:%M:%S")
+                self.props.refresh_router_rip(router_name, state, ts)
+
+        # If a link/unlink — or any other command — triggered the simulator
+        # to print "[RIP] Auto update after …", refetch every router's RIP
+        # table so the inspector shows the new distance-vector state.
+        if self._rip_dirty and self._rip_supported:
+            self._rip_dirty = False
+            self._refresh_all_rip_tables()
+
+    def _refresh_all_rip_tables(self) -> None:
+        if not self._rip_supported:
+            return
+        if not self.props.router_auto_refresh_enabled():
+            return
+        for name, item in self.canvas.devices().items():
+            if item.device_kind == "router":
+                # Send via backend directly so the console isn't spammed with
+                # `Magi> R1 rip show` for these silent background fetches.
+                self.backend.send_command(f"{name} rip show")
+
+    @staticmethod
+    def _parse_rip_show(lines: List[str]) -> Optional[Tuple[str, RouterRipState]]:
+        router_name: Optional[str] = None
+        section: Optional[str] = None     # 'adv' | 'learn'
+        state = RouterRipState()
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            m = _RIP_TABLE_HEADER_RE.search(stripped)
+            if m:
+                router_name = m.group(1)
+                continue
+            if _RIP_LOCAL_SECTION_RE.search(stripped):
+                section = "adv"
+                continue
+            if _RIP_LEARNED_SECTION_RE.search(stripped):
+                section = "learn"
+                continue
+            if stripped.startswith("DESTINATION"):
+                continue
+            if stripped == "<empty>":
+                continue
+            if section is None:
+                continue
+            parts = stripped.split()
+            if section == "adv" and len(parts) >= 3:
+                try:
+                    state.advertised.append(RipRoute(
+                        destination=parts[0],
+                        next_hop=parts[1],
+                        metric=int(parts[2])))
+                except ValueError:
+                    pass
+            elif section == "learn" and len(parts) >= 5:
+                try:
+                    state.learned.append(RipRoute(
+                        destination=parts[0],
+                        next_hop=parts[1],
+                        metric=int(parts[2]),
+                        learned_from=parts[3],
+                        iface=parts[4]))
+                except ValueError:
+                    pass
+        if router_name is None:
+            return None
+        return router_name, state
 
     @staticmethod
     def _extract_hops(lines: List[str]) -> List[Tuple[str, str]]:
@@ -804,6 +919,16 @@ class MainWindow(QMainWindow):
         else:
             self._selected_host_name = None
             self.props.show_device(device)
+            # Push the cached RIP table (if any) into the router inspector.
+            if device.device_kind == "router":
+                cached = self._rip_states.get(device.device_name)
+                self.props.refresh_router_rip(device.device_name, cached)
+                # If nothing cached yet, kick off a one-shot refresh so the
+                # user sees the table the first time they open the inspector
+                # — but only if the binary actually supports `rip`.
+                if (cached is None and self._rip_supported
+                        and self.backend.is_running()):
+                    self.backend.send_command(f"{device.device_name} rip show")
 
     def _on_link_selected(self, link: LinkItem) -> None:
         self.props.show_link(link)
@@ -853,6 +978,45 @@ class MainWindow(QMainWindow):
         self.props.show_device(None)
         self._resync_topology_from_canvas()
         self._refresh_overview()
+
+    def _on_interface_add(self, device: DeviceItem, port: int,
+                          ip_with_cidr: str, vlan_id: int) -> None:
+        """Add a routed interface via the simulator's `ip address` command.
+
+        Live state on the router (ARP, RIP, NAT, ACL) is preserved because
+        we don't reload the topology — only the new interface is appended.
+        """
+        interfaces = list(device.router_interfaces())
+        for existing in interfaces:
+            if existing.port == port and (existing.vlan_id or 0) == vlan_id:
+                QMessageBox.warning(
+                    self, "Interface already exists",
+                    f"Port {port} on {device.device_name} already has an "
+                    f"interface in VLAN {vlan_id or '-'}.")
+                return
+        interfaces.append(RouterInterfaceInfo(
+            port=port, ip_address=ip_with_cidr,
+            vlan_id=vlan_id if vlan_id else 0))
+        device.set_router_interfaces(interfaces)
+        if self._selected_host_name is None:
+            self.props.show_device(device)
+        cmd = f"{device.device_name} ip address {port} {ip_with_cidr}"
+        if vlan_id:
+            cmd += f" {vlan_id}"
+        self._dispatch_command(cmd)
+        self.statusBar().showMessage(
+            f"Added interface port={port} ip={ip_with_cidr} to {device.device_name}",
+            4000)
+
+    def _on_interface_remove(self, device: DeviceItem, port: int) -> None:
+        interfaces = [i for i in device.router_interfaces() if i.port != port]
+        device.set_router_interfaces(interfaces)
+        if self._selected_host_name is None:
+            self.props.show_device(device)
+        self._dispatch_command(
+            f"{device.device_name} ip address remove {port}")
+        self.statusBar().showMessage(
+            f"Removed interface port={port} from {device.device_name}", 4000)
 
     def _on_cable_changed(self, link: LinkItem,
                           new_delay: int, new_mtu: int) -> None:
