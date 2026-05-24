@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import List, Optional
 
 from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtWidgets import QCheckBox
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
     QComboBox,
@@ -32,7 +33,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ..model.topology import HostServiceState
+from ..model.topology import HostServiceState, RouterRipState
 from .device_item import DeviceItem
 from .link_item import LinkItem
 
@@ -805,9 +806,14 @@ class SwitchEditor(QWidget):
 
 
 class RouterEditor(QWidget):
-    """Routing-table inspection plus ACL and NAT editors."""
+    """Routing-table inspection plus ACL/NAT/RIP/interface editors."""
 
     command_requested = pyqtSignal(str)
+    # Emitted when the user adds or removes a router interface from the
+    # inspector. The MainWindow listens, mutates the canvas device, and
+    # re-syncs the whole topology because the CLI has no command for it.
+    interface_add_requested = pyqtSignal(object, int, str, int)  # device, port, ip, vlan
+    interface_remove_requested = pyqtSignal(object, int)         # device, port
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -836,17 +842,49 @@ class RouterEditor(QWidget):
         layout.setSpacing(6)
         tabs.addTab(net_tab, "Routing")
 
-        if_box = QGroupBox("Interfaces (from topology JSON)")
+        if_box = QGroupBox("Interfaces")
         if_layout = QVBoxLayout(if_box)
-        self.if_table = QTableWidget(0, 3)
-        self.if_table.setHorizontalHeaderLabels(["Port", "IP / CIDR", "VLAN"])
+        self.if_table = QTableWidget(0, 4)
+        self.if_table.setHorizontalHeaderLabels(["Port", "IP / CIDR", "VLAN", ""])
         self.if_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.if_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.if_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.if_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
         self.if_table.verticalHeader().setVisible(False)
         self.if_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.if_table.setMaximumHeight(160)
         if_layout.addWidget(self.if_table)
+
+        # Inline "add interface" row. The C++ CLI exposes no command for
+        # adding a router interface, so the MainWindow handles this by
+        # mutating the canvas state and re-syncing the topology JSON.
+        add_row = QHBoxLayout()
+        add_row.setSpacing(4)
+        self.add_port = QSpinBox()
+        self.add_port.setRange(1, 64)
+        self.add_port.setValue(1)
+        self.add_port.setPrefix("port ")
+        self.add_ip = QLineEdit()
+        self.add_ip.setPlaceholderText("e.g. 192.168.1.1/24")
+        self.add_vlan = QSpinBox()
+        self.add_vlan.setRange(0, 4094)
+        self.add_vlan.setValue(0)
+        self.add_vlan.setPrefix("vlan ")
+        self.add_vlan.setToolTip("0 = no VLAN (untagged)")
+        add_btn = QPushButton("Add interface")
+        add_btn.clicked.connect(self._emit_add_interface)
+        add_row.addWidget(self.add_port)
+        add_row.addWidget(self.add_ip, 1)
+        add_row.addWidget(self.add_vlan)
+        add_row.addWidget(add_btn)
+        if_layout.addLayout(add_row)
+
+        add_hint = QLabel(
+            "Dispatches `<r> ip address <port> <ip/cidr> [vlan]` directly,\n"
+            "so live ARP / RIP / NAT / ACL state is preserved.")
+        add_hint.setStyleSheet("color: #94a3b8; font-size: 10px;")
+        add_hint.setWordWrap(True)
+        if_layout.addWidget(add_hint)
         layout.addWidget(if_box)
 
         diag = QGroupBox("Diagnostics")
@@ -917,6 +955,69 @@ class RouterEditor(QWidget):
         acl_layout.addWidget(hint)
         acl_layout.addStretch(1)
 
+        # ---- Tab: RIP
+        rip_tab = QWidget()
+        rip_layout = QVBoxLayout(rip_tab)
+        rip_layout.setContentsMargins(4, 4, 4, 4)
+        rip_layout.setSpacing(6)
+        tabs.addTab(rip_tab, "RIP")
+
+        rip_btn_row = QHBoxLayout()
+        rip_refresh_btn = QPushButton("Refresh now")
+        rip_refresh_btn.clicked.connect(lambda: self._emit_action("rip show"))
+        rip_update_btn = QPushButton("Broadcast update")
+        rip_update_btn.setToolTip(
+            "Send an unsolicited RIPv2 response from this router "
+            "to all neighbours.")
+        rip_update_btn.clicked.connect(lambda: self._emit_action("rip update"))
+        self.rip_auto = QCheckBox("Auto-refresh on link change")
+        self.rip_auto.setChecked(True)
+        self.rip_auto.setToolTip(
+            "When the simulator emits [RIP] Auto update after link/unlink,\n"
+            "automatically issue `rip show` on every router so the table\n"
+            "stays in sync with the topology.")
+        rip_btn_row.addWidget(rip_refresh_btn)
+        rip_btn_row.addWidget(rip_update_btn)
+        rip_btn_row.addWidget(self.rip_auto)
+        rip_btn_row.addStretch(1)
+        rip_layout.addLayout(rip_btn_row)
+
+        adv_label = QLabel("Local routes ready to advertise")
+        adv_label.setStyleSheet("color: #64748b; font-size: 11px; font-weight: 600;")
+        rip_layout.addWidget(adv_label)
+        self.rip_adv_table = QTableWidget(0, 3)
+        self.rip_adv_table.setHorizontalHeaderLabels(
+            ["Destination", "Next hop", "Metric"])
+        self.rip_adv_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.Stretch)
+        self.rip_adv_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeToContents)
+        self.rip_adv_table.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.ResizeToContents)
+        self.rip_adv_table.verticalHeader().setVisible(False)
+        self.rip_adv_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.rip_adv_table.setMaximumHeight(140)
+        rip_layout.addWidget(self.rip_adv_table)
+
+        learn_label = QLabel("Learned RIP routes")
+        learn_label.setStyleSheet("color: #64748b; font-size: 11px; font-weight: 600;")
+        rip_layout.addWidget(learn_label)
+        self.rip_learn_table = QTableWidget(0, 5)
+        self.rip_learn_table.setHorizontalHeaderLabels(
+            ["Destination", "Next hop", "Metric", "Learned from", "Iface"])
+        self.rip_learn_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.Stretch)
+        for col in (1, 2, 3, 4):
+            self.rip_learn_table.horizontalHeader().setSectionResizeMode(
+                col, QHeaderView.ResizeToContents)
+        self.rip_learn_table.verticalHeader().setVisible(False)
+        self.rip_learn_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        rip_layout.addWidget(self.rip_learn_table, 1)
+
+        self.rip_status = QLabel("RIP table not yet captured.")
+        self.rip_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        rip_layout.addWidget(self.rip_status)
+
         # ---- Tab: NAT
         nat_tab = QWidget()
         nat_layout = QVBoxLayout(nat_tab)
@@ -960,13 +1061,82 @@ class RouterEditor(QWidget):
     def bind(self, device: DeviceItem) -> None:
         self._device = device
         self.title.setText(f"Router  ·  {device.device_name}")
-        interfaces = device.router_interfaces()
+        self._refresh_interfaces()
+        # Default the "add interface" port spinner to the next free port.
+        used_ports = {i.port for i in device.router_interfaces()}
+        nxt = 1
+        while nxt in used_ports:
+            nxt += 1
+        self.add_port.setValue(nxt)
+        self.add_ip.clear()
+        self.add_vlan.setValue(0)
+
+    def _refresh_interfaces(self) -> None:
+        if self._device is None:
+            self.if_table.setRowCount(0)
+            return
+        interfaces = self._device.router_interfaces()
         self.if_table.setRowCount(len(interfaces))
         for row, iface in enumerate(interfaces):
             self.if_table.setItem(row, 0, QTableWidgetItem(str(iface.port)))
             self.if_table.setItem(row, 1, QTableWidgetItem(iface.ip_address))
             vlan_txt = str(iface.vlan_id) if iface.vlan_id else "—"
             self.if_table.setItem(row, 2, QTableWidgetItem(vlan_txt))
+            rm_btn = QPushButton("Remove")
+            rm_btn.setStyleSheet("padding: 2px 8px;")
+            rm_btn.clicked.connect(
+                lambda _=False, p=iface.port: self._emit_remove_interface(p))
+            self.if_table.setCellWidget(row, 3, rm_btn)
+
+    def _emit_add_interface(self) -> None:
+        if self._device is None:
+            return
+        ip = self.add_ip.text().strip()
+        if not ip:
+            QMessageBox.warning(self, "Missing IP",
+                                "Specify an IP/CIDR for the new interface.")
+            return
+        if "/" not in ip:
+            QMessageBox.warning(self, "Missing CIDR",
+                                "Use the form 192.168.1.1/24 (with prefix length).")
+            return
+        port = self.add_port.value()
+        vlan = self.add_vlan.value()
+        self.interface_add_requested.emit(self._device, port, ip, vlan)
+
+    def _emit_remove_interface(self, port: int) -> None:
+        if self._device is None:
+            return
+        self.interface_remove_requested.emit(self._device, port)
+
+    def set_rip_state(self, state: Optional[RouterRipState],
+                      captured_at: str = "") -> None:
+        """Push parsed `rip show` output into the RIP tab tables."""
+        if state is None:
+            self.rip_adv_table.setRowCount(0)
+            self.rip_learn_table.setRowCount(0)
+            self.rip_status.setText("RIP table not yet captured.")
+            return
+        self.rip_adv_table.setRowCount(len(state.advertised))
+        for row, r in enumerate(state.advertised):
+            self.rip_adv_table.setItem(row, 0, QTableWidgetItem(r.destination))
+            self.rip_adv_table.setItem(row, 1, QTableWidgetItem(r.next_hop or "0.0.0.0"))
+            self.rip_adv_table.setItem(row, 2, QTableWidgetItem(str(r.metric)))
+        self.rip_learn_table.setRowCount(len(state.learned))
+        for row, r in enumerate(state.learned):
+            self.rip_learn_table.setItem(row, 0, QTableWidgetItem(r.destination))
+            self.rip_learn_table.setItem(row, 1, QTableWidgetItem(r.next_hop or "0.0.0.0"))
+            self.rip_learn_table.setItem(row, 2, QTableWidgetItem(str(r.metric)))
+            self.rip_learn_table.setItem(row, 3, QTableWidgetItem(r.learned_from))
+            self.rip_learn_table.setItem(row, 4, QTableWidgetItem(r.iface))
+        adv_n = len(state.advertised)
+        learn_n = len(state.learned)
+        when = f" · {captured_at}" if captured_at else ""
+        self.rip_status.setText(
+            f"Last refresh{when} — {adv_n} advertised, {learn_n} learned")
+
+    def auto_refresh_enabled(self) -> bool:
+        return self.rip_auto.isChecked()
 
     def _emit_action(self, action: str) -> None:
         if not self._device:
@@ -1101,6 +1271,8 @@ class PropertiesPanel(QWidget):
     command_requested = pyqtSignal(str)
     cable_changed = pyqtSignal(object, int, int)
     unlink_requested = pyqtSignal(object)
+    interface_add_requested = pyqtSignal(object, int, str, int)
+    interface_remove_requested = pyqtSignal(object, int)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -1120,6 +1292,8 @@ class PropertiesPanel(QWidget):
             ed.command_requested.connect(self.command_requested)
         self.link.cable_changed.connect(self.cable_changed)
         self.link.unlink_requested.connect(self.unlink_requested)
+        self.router.interface_add_requested.connect(self.interface_add_requested)
+        self.router.interface_remove_requested.connect(self.interface_remove_requested)
 
         self.stack.addWidget(self.empty)
         self.stack.addWidget(self.host)
@@ -1157,6 +1331,19 @@ class PropertiesPanel(QWidget):
             if services is not None:
                 self.host._services = services
             self.host.refresh_services()
+
+    def refresh_router_rip(self,
+                           router_name: str,
+                           state: Optional[RouterRipState],
+                           captured_at: str = "") -> None:
+        """Update the visible router's RIP tab if it's the named one."""
+        if self.stack.currentWidget() is self.router and \
+                self.router._device is not None and \
+                self.router._device.device_name == router_name:
+            self.router.set_rip_state(state, captured_at)
+
+    def router_auto_refresh_enabled(self) -> bool:
+        return self.router.auto_refresh_enabled()
 
     # ---------------------------------------------------------- overview API
 
