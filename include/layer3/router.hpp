@@ -63,6 +63,7 @@ public:
     const std::vector<RIPLearnedRoute>& ripRoutes() const;
     std::vector<RIPEntry> ripAdvertisedRoutes() const;
     void printRipTable(std::ostream& out) const;
+    void sendRipUpdate();
 
     bool hasArpEntry(const std::string& ipAddress) const;
     std::string lookupArp(const std::string& ipAddress) const;
@@ -111,6 +112,13 @@ private:
     void flushQueuedPackets(const std::string& nextHopIp);
     void handleARP(Interface* sourceInterface, const ByteBuffer& payload, int vlanId);
     void handleIPv4(Interface* sourceInterface, const ByteBuffer& payload, int vlanId);
+    bool handleRipDatagram(Interface* sourceInterface,
+                           const IPv4Packet& packet,
+                           int vlanId);
+    void applyRipMessage(const RIPMessage& message,
+                         const std::string& sourceIp,
+                         int ingressPort,
+                         int vlanId);
 };
 
 } // namespace magi

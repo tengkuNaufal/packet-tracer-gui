@@ -4,6 +4,7 @@
 #include "layer2/arp.hpp"
 #include "layer2/ethernet.hpp"
 #include "layer3/icmp.hpp"
+#include "layer4/udp.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -32,6 +33,8 @@ bool isLimitedBroadcastIp(const std::string& ip) {
     return cleanIp(ip) == "255.255.255.255";
 }
 
+constexpr const char* kLimitedBroadcastIp = "255.255.255.255";
+
 std::string cidrNetwork(const std::string& cidr) {
     int prefix = IPv4Packet::prefixLength(cidr);
     std::uint32_t ip = IPv4Packet::ipToUint32(cleanIp(cidr));
@@ -48,6 +51,11 @@ bool routeMatches(const RoutingTableEntry& route, const std::string& destination
 
 bool noNextHop(const std::string& nextHop) {
     return nextHop.empty() || nextHop == "0.0.0.0";
+}
+
+std::uint32_t incrementRipMetric(std::uint32_t metric) {
+    if (metric >= kRIPMaxMetric) return kRIPMaxMetric;
+    return std::min<std::uint32_t>(kRIPMaxMetric, metric + 1);
 }
 
 ByteBuffer originalHeaderAndEightBytes(const IPv4Packet& packet) {
@@ -282,6 +290,57 @@ void Router::printRipTable(std::ostream& out) const {
             out << "." << route.learnedVlanId;
         }
         out << '\n';
+    }
+}
+
+void Router::sendRipUpdate() {
+    std::vector<RIPEntry> entries = ripAdvertisedRoutes();
+    RIPMessage message = RIPMessage::response(std::move(entries));
+    ByteBuffer ripPayload = message.toBytes();
+
+    std::size_t sent = 0;
+    for (const auto& routedInterface : interfaces_) {
+        Interface* iface = getInterface(routedInterface.port);
+        if (iface == nullptr || !iface->isConnected()) {
+            continue;
+        }
+
+        std::string sourceIp = sourceIpForPort(routedInterface.port,
+                                               routedInterface.vlanId);
+        if (sourceIp.empty()) {
+            continue;
+        }
+
+        UDPDatagram udp(kRIPPort, kRIPPort, ripPayload);
+        udp.recomputeChecksum(sourceIp, kLimitedBroadcastIp);
+
+        IPv4Packet ip(sourceIp,
+                      kLimitedBroadcastIp,
+                      kIPProtocolUDP,
+                      udp.toBytes(),
+                      1);
+
+        EthernetFrame frame(kBroadcastMac,
+                            iface->macAddress(),
+                            kEtherTypeIPv4,
+                            ip.toBytes(),
+                            routedInterface.vlanId);
+
+        std::cout << "[" << name() << ":RIP] Broadcast update "
+                  << message.entries.size() << " route(s) from "
+                  << sourceIp << " via port " << routedInterface.port;
+        if (routedInterface.vlanId != EthernetFrame::kNoVlan) {
+            std::cout << " VLAN " << routedInterface.vlanId;
+        }
+        std::cout << "\n";
+
+        iface->send(frame.toBytes());
+        ++sent;
+    }
+
+    if (sent == 0) {
+        std::cout << "[" << name()
+                  << ":RIP] no connected routed interface to broadcast update\n";
     }
 }
 
@@ -723,7 +782,144 @@ void Router::handleIPv4(Interface* sourceInterface, const ByteBuffer& payload, i
               << packet.sourceIp << " -> " << packet.destinationIp
               << " TTL=" << static_cast<int>(packet.ttl) << "\n";
 
+    if (packet.protocol == kIPProtocolUDP &&
+        (isLimitedBroadcastIp(packet.destinationIp) || ownsIp(packet.destinationIp)) &&
+        handleRipDatagram(sourceInterface, packet, vlanId)) {
+        return;
+    }
+
     routePacket(sourceInterface, packet, vlanId);
+}
+
+bool Router::handleRipDatagram(Interface* sourceInterface,
+                               const IPv4Packet& packet,
+                               int vlanId) {
+    UDPDatagram datagram;
+    try {
+        datagram.fromBytes(packet.payload);
+    } catch (const std::exception&) {
+        return false;
+    }
+
+    if (datagram.destinationPort != kRIPPort) {
+        return false;
+    }
+
+    if (datagram.datagramLengthBytes() != datagram.length) {
+        std::cout << "[" << name() << ":RIP] drop invalid UDP length from "
+                  << packet.sourceIp << "\n";
+        return true;
+    }
+
+    if (!datagram.hasValidChecksum(cleanIp(packet.sourceIp),
+                                   cleanIp(packet.destinationIp))) {
+        std::cout << "[" << name() << ":RIP] drop invalid UDP checksum from "
+                  << packet.sourceIp << "\n";
+        return true;
+    }
+
+    if (ownsIp(packet.sourceIp)) {
+        return true;
+    }
+
+    RIPMessage message;
+    try {
+        message.fromBytes(datagram.payload);
+    } catch (const std::exception& e) {
+        std::cout << "[" << name() << ":RIP] drop invalid RIP message from "
+                  << packet.sourceIp << ": " << e.what() << "\n";
+        return true;
+    }
+
+    int ingressPort = sourceInterface ? sourceInterface->portNumber() : 0;
+    if (message.command != RIPCommand::Response) {
+        std::cout << "[" << name() << ":RIP] ignore non-response from "
+                  << packet.sourceIp << "\n";
+        return true;
+    }
+
+    std::cout << "[" << name() << ":RIP] Received update from "
+              << cleanIp(packet.sourceIp) << " with "
+              << message.entries.size() << " route(s)\n";
+    applyRipMessage(message, cleanIp(packet.sourceIp), ingressPort, vlanId);
+    return true;
+}
+
+void Router::applyRipMessage(const RIPMessage& message,
+                             const std::string& sourceIp,
+                             int ingressPort,
+                             int vlanId) {
+    for (const auto& advertised : message.entries) {
+        bool connectedLocal = false;
+        for (const auto& route : routingTable_) {
+            if (noNextHop(route.nextHopIp) &&
+                route.destinationCidr == advertised.destinationNetwork) {
+                connectedLocal = true;
+                break;
+            }
+        }
+        if (connectedLocal) {
+            std::cout << "[" << name() << ":RIP] ignore local network "
+                      << advertised.destinationNetwork << " from "
+                      << sourceIp << "\n";
+            continue;
+        }
+
+        std::uint32_t metric = incrementRipMetric(advertised.metric);
+        auto sameDestination = [&](const RIPLearnedRoute& route) {
+            return route.entry.destinationNetwork == advertised.destinationNetwork;
+        };
+        auto existing = std::find_if(ripRoutes_.begin(), ripRoutes_.end(),
+                                     sameDestination);
+
+        if (metric >= kRIPMaxMetric) {
+            if (existing != ripRoutes_.end() &&
+                existing->learnedFromIp == sourceIp) {
+                std::cout << "[" << name() << ":RIP] remove unreachable "
+                          << advertised.destinationNetwork << " from "
+                          << sourceIp << "\n";
+                ripRoutes_.erase(existing);
+            } else {
+                std::cout << "[" << name() << ":RIP] ignore unreachable "
+                          << advertised.destinationNetwork << " from "
+                          << sourceIp << "\n";
+            }
+            continue;
+        }
+
+        RIPLearnedRoute learned;
+        learned.entry.destinationNetwork = advertised.destinationNetwork;
+        learned.entry.prefixLen = advertised.prefixLen;
+        learned.entry.nextHop = sourceIp;
+        learned.entry.metric = metric;
+        learned.learnedFromIp = sourceIp;
+        learned.learnedInterface = ingressPort;
+        learned.learnedVlanId = vlanId;
+
+        if (existing == ripRoutes_.end()) {
+            std::cout << "[" << name() << ":RIP] learn "
+                      << learned.entry.destinationNetwork
+                      << " via " << learned.entry.nextHop
+                      << " metric " << learned.entry.metric << "\n";
+            ripRoutes_.push_back(std::move(learned));
+            continue;
+        }
+
+        bool sameSource = existing->learnedFromIp == sourceIp;
+        if (sameSource || metric < existing->entry.metric) {
+            std::cout << "[" << name() << ":RIP] update "
+                      << learned.entry.destinationNetwork
+                      << " via " << learned.entry.nextHop
+                      << " metric " << learned.entry.metric << "\n";
+            *existing = std::move(learned);
+        } else {
+            std::cout << "[" << name() << ":RIP] keep existing "
+                      << existing->entry.destinationNetwork
+                      << " metric " << existing->entry.metric
+                      << ", ignore metric " << metric
+                      << " from " << sourceIp << "\n";
+        }
+    }
 }
 
 } // namespace magi
