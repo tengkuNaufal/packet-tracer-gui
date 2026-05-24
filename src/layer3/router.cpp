@@ -183,6 +183,30 @@ const std::vector<RoutingTableEntry>& Router::routingTable() const {
     return routingTable_;
 }
 
+const std::vector<RIPLearnedRoute>& Router::ripRoutes() const {
+    return ripRoutes_;
+}
+
+std::vector<RIPEntry> Router::ripAdvertisedRoutes() const {
+    std::vector<RIPEntry> entries;
+    entries.reserve(routingTable_.size() + ripRoutes_.size());
+
+    for (const auto& route : routingTable_) {
+        RIPEntry entry;
+        entry.destinationNetwork = route.destinationCidr;
+        entry.prefixLen = route.prefixLen;
+        entry.nextHop = route.nextHopIp;
+        entry.metric = 1;
+        entries.push_back(std::move(entry));
+    }
+
+    for (const auto& learned : ripRoutes_) {
+        entries.push_back(learned.entry);
+    }
+
+    return entries;
+}
+
 const RoutingTableEntry* Router::longestPrefixMatch(const std::string& destinationIp) const {
     const RoutingTableEntry* best = nullptr;
     std::string cleanDestination = cleanIp(destinationIp);
@@ -212,6 +236,52 @@ void Router::printRoutingTable(std::ostream& out) const {
             << std::setw(8) << route.outInterface
             << (route.vlanId == EthernetFrame::kNoVlan ? "-" : std::to_string(route.vlanId))
             << '\n';
+    }
+}
+
+void Router::printRipTable(std::ostream& out) const {
+    std::vector<RIPEntry> advertised = ripAdvertisedRoutes();
+
+    out << "[" << name() << "] RIP Table (RIPv2)\n";
+    out << "  Local routes ready to advertise (" << advertised.size() << "):\n";
+    if (advertised.empty()) {
+        out << "    <empty>\n";
+    } else {
+        out << "    " << std::left
+            << std::setw(20) << "DESTINATION"
+            << std::setw(16) << "NEXT_HOP"
+            << "METRIC\n";
+        for (const auto& entry : advertised) {
+            out << "    " << std::left
+                << std::setw(20) << entry.destinationNetwork
+                << std::setw(16) << (entry.nextHop.empty() ? "0.0.0.0" : entry.nextHop)
+                << entry.metric << '\n';
+        }
+    }
+
+    out << "  Learned RIP routes (" << ripRoutes_.size() << "):\n";
+    if (ripRoutes_.empty()) {
+        out << "    <empty>\n";
+        return;
+    }
+
+    out << "    " << std::left
+        << std::setw(20) << "DESTINATION"
+        << std::setw(16) << "NEXT_HOP"
+        << std::setw(8) << "METRIC"
+        << std::setw(16) << "LEARNED_FROM"
+        << "IFACE\n";
+    for (const auto& route : ripRoutes_) {
+        out << "    " << std::left
+            << std::setw(20) << route.entry.destinationNetwork
+            << std::setw(16) << (route.entry.nextHop.empty() ? "0.0.0.0" : route.entry.nextHop)
+            << std::setw(8) << route.entry.metric
+            << std::setw(16) << route.learnedFromIp
+            << route.learnedInterface;
+        if (route.learnedVlanId != EthernetFrame::kNoVlan) {
+            out << "." << route.learnedVlanId;
+        }
+        out << '\n';
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "core/node.hpp"
 #include "layer3/ipv4.hpp"
+#include "layer3/rip.hpp"
 
 #include <cstdint>
 #include <iosfwd>
@@ -59,6 +60,9 @@ public:
     const RoutingTableEntry* longestPrefixMatch(const std::string& destinationIp) const;
     void printRoutingTable(std::ostream& out) const;
     void printInterfaces(std::ostream& out) const;
+    const std::vector<RIPLearnedRoute>& ripRoutes() const;
+    std::vector<RIPEntry> ripAdvertisedRoutes() const;
+    void printRipTable(std::ostream& out) const;
 
     bool hasArpEntry(const std::string& ipAddress) const;
     std::string lookupArp(const std::string& ipAddress) const;
@@ -88,6 +92,7 @@ public:
 private:
     std::vector<RouterInterface> interfaces_;
     std::vector<RoutingTableEntry> routingTable_;
+    std::vector<RIPLearnedRoute> ripRoutes_;
     std::unordered_map<std::string, RouterArpEntry> arpCache_;
     std::unordered_map<std::string, std::vector<RouterPendingPacket>> arpQueue_;
 

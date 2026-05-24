@@ -258,7 +258,8 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <router> show interface[s]                   show interface details\n"
                 "  <router> show arp                            show ARP cache\n"
                 "  <router> arp                                 show ARP cache\n"
-                "  <router> arp -d                              clear ARP cache\n";
+                "  <router> arp -d                              clear ARP cache\n"
+                "  <router> rip show                            show RIP local/learned routes\n";
             return;
         }
     }
@@ -286,6 +287,7 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  <router> route                   show routing table (LPM)\n"
         "  <router> show ip interface brief show IP/CIDR per port\n"
         "  <router> arp [-d]                show or clear router ARP cache\n"
+        "  <router> rip show                show RIP local/learned routes\n"
         "\n"
         "Layer 2 inspection:\n"
         "  <host> arping <ip>          send ARP request only\n"
@@ -1171,6 +1173,16 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
             return;
         }
         router->printArpCache(std::cout);
+        return;
+    }
+
+    if (action == "rip") {
+        if (tokens.size() >= 3 && tokens[2] == "show") {
+            router->printRipTable(std::cout);
+            return;
+        }
+        std::cout << "Usage: " << router->name()
+                  << " rip show\n";
         return;
     }
 
