@@ -4,6 +4,7 @@
 #include "layer2/arp.hpp"
 #include "layer2/ethernet.hpp"
 #include "layer3/icmp.hpp"
+#include "layer4/tcp.hpp"
 #include "layer4/udp.hpp"
 
 #include <algorithm>
@@ -75,6 +76,32 @@ ByteBuffer originalHeaderAndEightBytes(const IPv4Packet& packet) {
     std::size_t wanted = packet.headerLengthBytes() + 8;
     if (raw.size() > wanted) raw.resize(wanted);
     return raw;
+}
+
+ACLPacketInfo aclInfoFromPacket(const IPv4Packet& packet) {
+    ACLPacketInfo info;
+    info.sourceIp = cleanIp(packet.sourceIp);
+    info.destinationIp = cleanIp(packet.destinationIp);
+    info.protocol = packet.protocol;
+
+    try {
+        if (packet.protocol == kIPProtocolTCP) {
+            TCPSegment tcp;
+            tcp.fromBytes(packet.payload);
+            info.sourcePort = tcp.sourcePort;
+            info.destinationPort = tcp.destinationPort;
+        } else if (packet.protocol == kIPProtocolUDP) {
+            UDPDatagram udp;
+            udp.fromBytes(packet.payload);
+            info.sourcePort = udp.sourcePort;
+            info.destinationPort = udp.destinationPort;
+        }
+    } catch (const std::exception& e) {
+        std::cout << "[ACL] L4 header parse failed: " << e.what()
+                  << " (falling back to IP/protocol matching)\n";
+    }
+
+    return info;
 }
 
 } // namespace
@@ -686,6 +713,19 @@ void Router::routePacket(Interface* ingressInterface,
         return;
     }
 
+    ACLPacketInfo aclInfo = aclInfoFromPacket(packet);
+    if (!acl_.permits(aclInfo)) {
+        std::cout << "[" << name() << "] ACL deny: "
+                << aclInfo.sourceIp << " -> " << aclInfo.destinationIp
+                << " proto=" << aclProtocolName(aclInfo.protocol)
+                << " src_port=" << (aclInfo.sourcePort < 0 ? "any" : std::to_string(aclInfo.sourcePort))
+                << " dst_port=" << (aclInfo.destinationPort < 0 ? "any" : std::to_string(aclInfo.destinationPort))
+                << " (silent drop)\n";
+        return;
+    }
+
+    nat_.translateInbound(packet, ingressPort);
+
     if (ownsIp(packet.destinationIp)) {
         if (packet.protocol != kIPProtocolICMP) {
             std::cout << "[" << name() << "] IPv4 untuk router sendiri, protocol "
@@ -742,10 +782,16 @@ void Router::routePacket(Interface* ingressInterface,
         return;
     }
 
+    int outVlan = effectiveVlanForRoute(*route);
+    int outPort = route->outInterface;
+    std::string publicIp = sourceIpForPort(outPort, outVlan);
+
+    nat_.translateOutbound(packet, ingressPort, outPort, publicIp);
+
     sendLayer3Packet(nextHopForRoute(*route, packet.destinationIp),
-                     route->outInterface,
+                     outPort,
                      packet.toBytes(),
-                     effectiveVlanForRoute(*route));
+                     outVlan);
 }
 
 void Router::sendIcmpTimeExceeded(const IPv4Packet& originalPacket,
@@ -1105,6 +1151,38 @@ void Router::removeRipRouteRecord(const std::string& destinationCidr,
     if (routeRecords_.size() != originalSize) {
         rebuildRoutingTableFromRecords();
     }
+}
+
+void Router::addAclRule(const ACLRule& rule) {
+    acl_.addRule(rule);
+}
+
+void Router::clearAclRules() {
+    acl_.clear();
+}
+
+void Router::printAclRules(std::ostream& out) const {
+    acl_.print(out);
+}
+
+void Router::markNatInside(int port) {
+    if (interfaceByPort(port) == nullptr) {
+        throw std::runtime_error("NAT inside requires a routed interface on port " +
+                                 std::to_string(port));
+    }
+    nat_.markInside(port);
+}
+
+void Router::markNatOutside(int port) {
+    if (interfaceByPort(port) == nullptr) {
+        throw std::runtime_error("NAT outside requires a routed interface on port " +
+                                 std::to_string(port));
+    }
+    nat_.markOutside(port);
+}
+
+void Router::printNatTable(std::ostream& out) const {
+    nat_.print(out);
 }
 
 } // namespace magi
