@@ -62,11 +62,6 @@ void validateNodeName(const std::string& name) {
     }
 }
 
-int defaultPortFor(const Node* node) {
-    if (node->type() == NodeType::Host) return 1;
-    throw std::runtime_error("Port number required for non-host device: " + node->name());
-}
-
 std::string vlanLabel(int vlanId) {
     if (vlanId == EthernetFrame::kNoVlan) return "-";
     return std::to_string(vlanId);
@@ -439,6 +434,12 @@ bool Topology::removeNode(const std::string& name) {
     hostMeta_.erase(name);
     switchMeta_.erase(name);
     routerMeta_.erase(name);
+    applications_.erase(
+        std::remove_if(applications_.begin(), applications_.end(),
+            [&name](const ApplicationConfig& app) {
+                return app.hostName == name;
+            }),
+        applications_.end());
     return true;
 }
 
@@ -505,8 +506,47 @@ Link* Topology::link(const std::string& endpointA,
     Node* nodeB = getNode(b.name);
     if (!nodeA) throw std::runtime_error("Unknown device: " + a.name);
     if (!nodeB) throw std::runtime_error("Unknown device: " + b.name);
-    int portA = (a.port < 0) ? defaultPortFor(nodeA) : a.port;
-    int portB = (b.port < 0) ? defaultPortFor(nodeB) : b.port;
+
+    auto isReserved = [](int port, const std::vector<int>& reserved) {
+        return std::find(reserved.begin(), reserved.end(), port) != reserved.end();
+    };
+
+    auto firstAvailablePort = [this, &isReserved](Node* node,
+                                                  const std::vector<int>& reserved) -> int {
+        if (node->type() == NodeType::Host) {
+            if (isReserved(1, reserved)) {
+                throw std::runtime_error(node->name() + ": no available host interface");
+            }
+            return 1;
+        }
+
+        if (node->type() == NodeType::Switch) {
+            const auto* meta = switchMeta(node->name());
+            int maxPorts = meta ? meta->numPorts : 24;
+            for (int port = 1; port <= maxPorts; ++port) {
+                if (isReserved(port, reserved)) continue;
+                Interface* iface = node->getInterface(port);
+                if (!iface || !iface->isConnected()) return port;
+            }
+            throw std::runtime_error(node->name() + ": no available switch port");
+        }
+
+        for (int port = 1; port <= 1024; ++port) {
+            if (isReserved(port, reserved)) continue;
+            Interface* iface = node->getInterface(port);
+            if (!iface || !iface->isConnected()) return port;
+        }
+        throw std::runtime_error(node->name() + ": no available router interface");
+    };
+
+    std::vector<int> reservedForA;
+    if (nodeA == nodeB && b.port > 0) reservedForA.push_back(b.port);
+    int portA = (a.port < 0) ? firstAvailablePort(nodeA, reservedForA) : a.port;
+
+    std::vector<int> reservedForB;
+    if (nodeA == nodeB) reservedForB.push_back(portA);
+    int portB = (b.port < 0) ? firstAvailablePort(nodeB, reservedForB) : b.port;
+
     return link(a.name, portA, b.name, portB, delayMs);
 }
 
@@ -537,8 +577,28 @@ bool Topology::unlink(const std::string& endpointA, const std::string& endpointB
     Node* nodeA = getNode(a.name);
     Node* nodeB = getNode(b.name);
     if (!nodeA || !nodeB) return false;
-    int portA = (a.port < 0) ? defaultPortFor(nodeA) : a.port;
-    int portB = (b.port < 0) ? defaultPortFor(nodeB) : b.port;
+
+    auto findConnectedImplicitPort = [this](Node* node, Node* peer) -> int {
+        if (node->type() == NodeType::Host) return 1;
+
+        int upperBound = 1024;
+        if (node->type() == NodeType::Switch) {
+            const auto* meta = switchMeta(node->name());
+            upperBound = meta ? meta->numPorts : 24;
+        }
+
+        for (int port = 1; port <= upperBound; ++port) {
+            Interface* iface = node->getInterface(port);
+            if (!iface || !iface->isConnected() || !iface->link()) continue;
+            Interface* other = iface->link()->oppositeOf(iface);
+            if (other && other->node() == peer) return port;
+        }
+        return -1;
+    };
+
+    int portA = (a.port < 0) ? findConnectedImplicitPort(nodeA, nodeB) : a.port;
+    int portB = (b.port < 0) ? findConnectedImplicitPort(nodeB, nodeA) : b.port;
+    if (portA < 0 || portB < 0) return false;
     return unlink(a.name, portA, b.name, portB);
 }
 

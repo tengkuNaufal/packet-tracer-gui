@@ -177,6 +177,7 @@ bool CLI::dispatch(const Tokens& tokens) {
     if (head == "exit" || head == "quit")  return false;
     if (head == "help" || head == "?")     { cmdHelp(tokens);     return true; }
     if (head == "create")                  { cmdCreate(tokens);   return true; }
+    if (head == "delete")                  { cmdRemoveNode(tokens); return true; }
     if (head == "link")                    { cmdLink(tokens);     return true; }
     if (head == "unlink")                  { cmdUnlink(tokens);   return true; }
     if (head == "topology")                { cmdTopology(tokens); return true; }
@@ -264,9 +265,11 @@ void CLI::cmdHelp(const Tokens& tokens) {
 
     std::cout <<
         "Topology management:\n"
-        "  create <host|switch|router> <name> [num_ports]\n"
-        "  link   <dev1[:port]> <dev2[:port]> [delay_ms]\n"
-        "  unlink <dev1[:port]> <dev2[:port]>\n"
+        "  create <host|router|switch> <name> [args]\n"
+        "  delete <device>                         remove a device and its links\n"
+        "  link   <device1> <device2> [delay_ms]\n"
+        "         device may be written as name or name:port\n"
+        "  unlink <device1> <device2>\n"
         "  topology                                 list nodes, links, applications\n"
         "  show <topology|hosts|switches|routers|links|applications>\n"
         "  visualize [filename.svg|.png]             export Graphviz-rendered topology\n"
@@ -327,15 +330,20 @@ void CLI::cmdHelp(const Tokens& tokens) {
 
 void CLI::cmdCreate(const Tokens& tokens) {
     if (tokens.size() < 3) {
-        std::cout << "Usage: create <host|switch|router> <name> [num_ports]\n";
+        std::cout << "Usage: create <host|router|switch> <name> [args]\n";
         return;
     }
     const std::string& kind = tokens[1];
     const std::string& name = tokens[2];
 
     if (kind == "host") {
-        topology_->createHost(name);
-        std::cout << "Created host " << name << "\n";
+        std::string ipAddress = (tokens.size() >= 4) ? tokens[3] : "";
+        std::string gateway = (tokens.size() >= 5) ? tokens[4] : "";
+        topology_->createHost(name, ipAddress, gateway);
+        std::cout << "Created host " << name;
+        if (!ipAddress.empty()) std::cout << " ip=" << ipAddress;
+        if (!gateway.empty()) std::cout << " gw=" << gateway;
+        std::cout << "\n";
     } else if (kind == "switch") {
         int numPorts = (tokens.size() >= 4)
             ? parseIntegerArgument(tokens[3], "num_ports")
@@ -354,9 +362,52 @@ void CLI::cmdCreate(const Tokens& tokens) {
     }
 }
 
+void CLI::cmdRemoveNode(const Tokens& tokens) {
+    if (tokens.size() < 2 || tokens.size() > 3) {
+        std::cout << "Usage: delete <device>  |  delete <host|router|switch> <name>\n";
+        return;
+    }
+
+    std::string expectedKind;
+    std::string name;
+    if (tokens.size() == 3) {
+        expectedKind = tokens[1];
+        name = tokens[2];
+        if (expectedKind != "host" &&
+            expectedKind != "router" &&
+            expectedKind != "switch") {
+            std::cout << "Usage: delete <device>  |  delete <host|router|switch> <name>\n";
+            return;
+        }
+    } else {
+        name = tokens[1];
+    }
+
+    Node* node = topology_->getNode(name);
+    if (!node) {
+        std::cout << "No such device: " << name << "\n";
+        return;
+    }
+
+    const std::string actualKind = nodeTypeName(node->type());
+    if (!expectedKind.empty() && expectedKind != actualKind) {
+        std::cout << name << " is a " << actualKind
+                  << ", not a " << expectedKind << "\n";
+        return;
+    }
+
+    bool removed = topology_->removeNode(name);
+    if (removed) {
+        std::cout << "Deleted " << actualKind << " " << name
+                  << " and its connected link(s)\n";
+    } else {
+        std::cout << "No such device: " << name << "\n";
+    }
+}
+
 void CLI::cmdLink(const Tokens& tokens) {
     if (tokens.size() < 3) {
-        std::cout << "Usage: link <device1[:port]> <device2[:port]> [delay_ms]\n";
+        std::cout << "Usage: link <device1> <device2> [delay_ms]\n";
         return;
     }
     int delay = (tokens.size() >= 4)
@@ -375,7 +426,7 @@ void CLI::cmdLink(const Tokens& tokens) {
 
 void CLI::cmdUnlink(const Tokens& tokens) {
     if (tokens.size() < 3) {
-        std::cout << "Usage: unlink <device1[:port]> <device2[:port]>\n";
+        std::cout << "Usage: unlink <device1> <device2>\n";
         return;
     }
     bool ok = topology_->unlink(tokens[1], tokens[2]);

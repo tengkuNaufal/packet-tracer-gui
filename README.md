@@ -244,9 +244,10 @@ help
 help <host|switch|router>
 version
 
-create <host|switch|router> <name> [num_ports]
-link <device1[:port]> <device2[:port]> [delay_ms]
-unlink <device1[:port]> <device2[:port]>
+create <host|router|switch> <name> [args]
+delete <device>
+link <device1> <device2> [delay_ms]
+unlink <device1> <device2>
 topology
 show <topology|hosts|switches|routers|links|applications>
 visualize [filename.svg|.png]
@@ -311,6 +312,14 @@ exit / quit
 <router> arp
 <router> arp -d
 ```
+
+Catatan Manajemen Topologi Dinamis:
+
+- `create host <name> [ip/cidr] [gateway]` membuat host baru, dengan konfigurasi IP opsional.
+- `create switch <name> [num_ports]` membuat switch baru; default jumlah port adalah 24.
+- `create router <name> [args]` membuat router baru. Interface dan route router tetap dapat dimuat dari JSON topologi.
+- `delete <device>` menghapus host, switch, atau router beserta link yang tersambung.
+- `link <device1> <device2> [delay_ms]` otomatis memilih interface kosong pertama. Format eksplisit `device:port` tetap didukung jika perlu memilih port tertentu.
 
 Catatan Layer 7:
 
