@@ -31,6 +31,7 @@ private:
 
     void cmdHelp(const Tokens& tokens);
     void cmdCreate(const Tokens& tokens);
+    void cmdRemoveNode(const Tokens& tokens);
     void cmdLink(const Tokens& tokens);
     void cmdUnlink(const Tokens& tokens);
     void cmdTopology(const Tokens& tokens);
