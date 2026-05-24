@@ -254,6 +254,11 @@ class MainWindow(QMainWindow):
         # `rip` action (i.e. the binary was built before the RIPv2 CLI
         # landed). Stops the auto-refresh from spamming failing commands.
         self._rip_supported: bool = True
+        # When True, _dispatch_command will not block ipconfig / `ip address`
+        # commands that re-use IPs already on the canvas. Set during topology
+        # reload (see _reapply_host_ipconfig) so we don't reject every host
+        # whose IP is already mirrored in the canvas state.
+        self._silence_ip_validation: bool = False
 
         self._refresh_overview()
         self._refresh_topology_label()
@@ -341,6 +346,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(_btn("Save", self._on_save))
         layout.addWidget(_btn("Reset", self._on_new, primary=False))
         layout.addWidget(_btn("Fit", self.canvas.fit_to_content))
+        layout.addWidget(_btn("Visualize", self._on_visualize))
         layout.addWidget(_btn("Export Logs", self._on_export_logs))
 
         return bar
@@ -798,6 +804,14 @@ class MainWindow(QMainWindow):
         if not self.backend.is_running():
             self.console.append_error("[backend] simulator is not running.")
             return
+        # Reject IP-assignment commands that would create a duplicate IP
+        # within the current topology before they ever reach the simulator.
+        if not self._silence_ip_validation:
+            conflict = self._validate_no_duplicate_ip(command)
+            if conflict is not None:
+                self.console.append_error(f"[gui] {conflict}")
+                QMessageBox.warning(self, "Duplicate IP", conflict)
+                return
         self._last_command = command
         self.console.append_command_echo(command)
         self.props.set_last_command(command, status="…")
@@ -809,6 +823,74 @@ class MainWindow(QMainWindow):
         # double-create on this pass.
         self._mirror_topology_command(command)
         self.backend.send_command(command)
+
+    # ---------------------------------------------------------- IP validator
+
+    _IP_ADDRESS_CMD_RE = re.compile(
+        r"^(\S+)\s+ip\s+address\s+(?!remove\b)(\d+)\s+(\S+)",
+        re.IGNORECASE)
+
+    def _ip_owner_in_use(self,
+                         ip_with_cidr: str,
+                         *,
+                         exclude_device: Optional[DeviceItem] = None,
+                         exclude_port: Optional[int] = None) -> Optional[str]:
+        """Return a human-readable owner if ``ip_with_cidr`` is already
+        assigned to a host or router interface on the canvas, else None."""
+        new_ip = ip_with_cidr.split("/", 1)[0].strip()
+        if not new_ip:
+            return None
+        for name, dev in self.canvas.devices().items():
+            if dev.device_kind == "host":
+                if dev is exclude_device:
+                    continue
+                existing = (dev.ip_address() or "").split("/", 1)[0].strip()
+                if existing and existing == new_ip:
+                    return f"{name} (host)"
+            elif dev.device_kind == "router":
+                for iface in dev.router_interfaces():
+                    if (dev is exclude_device
+                            and exclude_port is not None
+                            and iface.port == exclude_port):
+                        continue
+                    existing = (iface.ip_address or "").split("/", 1)[0].strip()
+                    if existing and existing == new_ip:
+                        return f"{name}:{iface.port} (router)"
+        return None
+
+    def _validate_no_duplicate_ip(self, command: str) -> Optional[str]:
+        """Return an error string if the command would create a duplicate
+        IP on the canvas, else None. Validates `<host> ipconfig <ip/cidr>`
+        and `<router> ip address <port> <ip/cidr> [vlan]`."""
+        cmd = command.strip()
+
+        m = _IPCONFIG_CMD_RE_FOR_MIRROR.match(cmd)
+        if m:
+            host_name = m.group(1)
+            ip = m.group(2)
+            host_dev = self.canvas.get_device(host_name)
+            owner = self._ip_owner_in_use(ip, exclude_device=host_dev)
+            if owner:
+                return (f"IP {ip.split('/')[0]} is already assigned to "
+                        f"{owner}. Use a unique address.")
+            return None
+
+        m = self._IP_ADDRESS_CMD_RE.match(cmd)
+        if m:
+            rname = m.group(1)
+            try:
+                port = int(m.group(2))
+            except ValueError:
+                return None
+            ip = m.group(3)
+            router_dev = self.canvas.get_device(rname)
+            owner = self._ip_owner_in_use(ip,
+                                          exclude_device=router_dev,
+                                          exclude_port=port)
+            if owner:
+                return (f"IP {ip.split('/')[0]} is already assigned to "
+                        f"{owner}. Use a unique address.")
+        return None
 
     def _mirror_topology_command(self, command: str) -> None:
         cmd = command.strip()
@@ -1091,6 +1173,28 @@ class MainWindow(QMainWindow):
         self._refresh_topology_label()
         self.statusBar().showMessage(f"Saved {path}", 3000)
 
+    def _on_visualize(self) -> None:
+        """Dispatch the simulator's `visualize <filename>` command.
+
+        The C++ CLI shells out to Graphviz `dot` which must be on PATH (in
+        WSL too if the GUI is driving the Linux binary via wsl).
+        """
+        if not self.canvas.devices():
+            QMessageBox.information(
+                self, "Nothing to visualize",
+                "The canvas is empty. Add devices and links first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Visualize topology",
+            os.path.join(os.getcwd(), "topology.png"),
+            "PNG image (*.png);;SVG vector (*.svg)")
+        if not path:
+            return
+        if not Path(path).suffix:
+            path += ".png"
+        self._dispatch_command(f"visualize {self._shell_path(Path(path))}")
+        self.statusBar().showMessage(f"visualize → {path}", 4000)
+
     def _on_export_logs(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
             self, "Export console logs",
@@ -1192,13 +1296,20 @@ class MainWindow(QMainWindow):
         self.canvas.fit_to_content()
 
     def _reapply_host_ipconfig(self, topo: Topology) -> None:
-        for host in topo.hosts.values():
-            if not host.ip_address:
-                continue
-            cmd = f"{host.name} ipconfig {host.ip_address}"
-            if host.default_gateway:
-                cmd += f" {host.default_gateway}"
-            self._dispatch_command(cmd)
+        # The canvas already mirrors every host's IP from the loaded JSON, so
+        # the duplicate-IP validator would flag every command here as a
+        # conflict (with itself). Silence the check for this batch.
+        self._silence_ip_validation = True
+        try:
+            for host in topo.hosts.values():
+                if not host.ip_address:
+                    continue
+                cmd = f"{host.name} ipconfig {host.ip_address}"
+                if host.default_gateway:
+                    cmd += f" {host.default_gateway}"
+                self._dispatch_command(cmd)
+        finally:
+            self._silence_ip_validation = False
 
     @staticmethod
     def _parse_endpoint(token: str) -> Tuple[str, int]:
