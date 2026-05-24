@@ -80,10 +80,10 @@ public:
 
     Link* link(const std::string& deviceA, int portA,
                const std::string& deviceB, int portB,
-               int delayMs = 0);
+               int delayMs = 0, std::size_t mtu = 1500);
     Link* link(const std::string& endpointA,
                const std::string& endpointB,
-               int delayMs = 0);
+               int delayMs = 0, std::size_t mtu = 1500);
 
     bool unlink(const std::string& deviceA, int portA,
                 const std::string& deviceB, int portB);

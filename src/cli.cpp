@@ -267,7 +267,7 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "Topology management:\n"
         "  create <host|router|switch> <name> [args]\n"
         "  delete <device>                         remove a device and its links\n"
-        "  link   <device1> <device2> [delay_ms]\n"
+        "  link   <device1> <device2> [delay_ms] [mtu]\n"
         "         device may be written as name or name:port\n"
         "  unlink <device1> <device2>\n"
         "  topology                                 list nodes, links, applications\n"
@@ -407,7 +407,7 @@ void CLI::cmdRemoveNode(const Tokens& tokens) {
 
 void CLI::cmdLink(const Tokens& tokens) {
     if (tokens.size() < 3) {
-        std::cout << "Usage: link <device1> <device2> [delay_ms]\n";
+        std::cout << "Usage: link <device1> <device2> [delay_ms] [mtu]\n";
         return;
     }
     int delay = (tokens.size() >= 4)
@@ -416,12 +416,15 @@ void CLI::cmdLink(const Tokens& tokens) {
     if (delay < 0) {
         throw std::runtime_error("Invalid delay_ms: must be zero or a positive integer");
     }
-    Link* link = topology_->link(tokens[1], tokens[2], delay);
+    std::size_t mtu = (tokens.size() >= 5)
+        ? static_cast<std::size_t>(parseIntegerArgument(tokens[4], "mtu"))
+        : 1500;
+    Link* link = topology_->link(tokens[1], tokens[2], delay, mtu);
     Interface* a = link->interfaceA();
     Interface* b = link->interfaceB();
     std::cout << "Linked " << a->node()->name() << ":" << a->portNumber()
               << " <-> " << b->node()->name() << ":" << b->portNumber()
-              << " (delay=" << delay << "ms)\n";
+              << " (delay=" << delay << "ms, mtu=" << mtu << "B)\n";
 }
 
 void CLI::cmdUnlink(const Tokens& tokens) {
