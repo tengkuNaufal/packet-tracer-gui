@@ -4,6 +4,8 @@
 #include "layer2/arp.hpp"
 #include "layer2/ethernet.hpp"
 #include "layer3/icmp.hpp"
+#include "layer4/tcp.hpp"
+#include "layer4/udp.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -55,6 +57,31 @@ ByteBuffer originalHeaderAndEightBytes(const IPv4Packet& packet) {
     std::size_t wanted = packet.headerLengthBytes() + 8;
     if (raw.size() > wanted) raw.resize(wanted);
     return raw;
+}
+
+ACLPacketInfo aclInfoFromPacket(const IPv4Packet& packet) {
+    ACLPacketInfo info;
+    info.sourceIp = cleanIp(packet.sourceIp);
+    info.destinationIp = cleanIp(packet.destinationIp);
+    info.protocol = packet.protocol;
+
+    try {
+        if (packet.protocol == kIPProtocolTCP) {
+            TCPSegment tcp;
+            tcp.fromBytes(packet.payload);
+            info.sourcePort = tcp.sourcePort;
+            info.destinationPort = tcp.destinationPort;
+        } else if (packet.protocol == kIPProtocolUDP) {
+            UDPDatagram udp;
+            udp.fromBytes(packet.payload);
+            info.sourcePort = udp.sourcePort;
+            info.destinationPort = udp.destinationPort;
+        }
+    } catch (const std::exception&) {
+        // Malformed L4 payloads can still be filtered by IP/protocol rules.
+    }
+
+    return info;
 }
 
 } // namespace
@@ -443,6 +470,17 @@ void Router::routePacket(Interface* ingressInterface,
         return;
     }
 
+    ACLPacketInfo aclInfo = aclInfoFromPacket(packet);
+    if (!acl_.permits(aclInfo)) {
+        std::cout << "[" << name() << "] ACL deny: "
+                << aclInfo.sourceIp << " -> " << aclInfo.destinationIp
+                << " proto=" << aclProtocolName(aclInfo.protocol)
+                << " src_port=" << (aclInfo.sourcePort < 0 ? "any" : std::to_string(aclInfo.sourcePort))
+                << " dst_port=" << (aclInfo.destinationPort < 0 ? "any" : std::to_string(aclInfo.destinationPort))
+                << " (silent drop)\n";
+        return;
+    }
+
     if (ownsIp(packet.destinationIp)) {
         if (packet.protocol != kIPProtocolICMP) {
             std::cout << "[" << name() << "] IPv4 untuk router sendiri, protocol "
@@ -654,6 +692,18 @@ void Router::handleIPv4(Interface* sourceInterface, const ByteBuffer& payload, i
               << " TTL=" << static_cast<int>(packet.ttl) << "\n";
 
     routePacket(sourceInterface, packet, vlanId);
+}
+
+void Router::addAclRule(const ACLRule& rule) {
+    acl_.addRule(rule);
+}
+
+void Router::clearAclRules() {
+    acl_.clear();
+}
+
+void Router::printAclRules(std::ostream& out) const {
+    acl_.print(out);
 }
 
 } // namespace magi

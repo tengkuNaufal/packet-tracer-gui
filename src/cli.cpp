@@ -83,6 +83,11 @@ std::uint16_t parsePortArgument(const std::string& value, const std::string& arg
     return static_cast<std::uint16_t>(port);
 }
 
+int parseAclPortArgument(const std::string& value, const std::string& argumentName) {
+    if (value == "any") return -1;
+    return static_cast<int>(parsePortArgument(value, argumentName));
+}
+
 ByteBuffer textToBytes(const std::string& text) {
     return ByteBuffer(text.begin(), text.end());
 }
@@ -258,7 +263,10 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <router> show interface[s]                   show interface details\n"
                 "  <router> show arp                            show ARP cache\n"
                 "  <router> arp                                 show ARP cache\n"
-                "  <router> arp -d                              clear ARP cache\n";
+                "  <router> arp -d                              clear ARP cache\n"
+                "  <router> acl add permit|deny <src> <dst> [proto] [src_port] [dst_port]\n"
+                "  <router> acl show                            show ACL rules\n"
+                "  <router> acl clear                           clear ACL rules\n";
             return;
         }
     }
@@ -286,6 +294,8 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  <router> route                   show routing table (LPM)\n"
         "  <router> show ip interface brief show IP/CIDR per port\n"
         "  <router> arp [-d]                show or clear router ARP cache\n"
+        "  <router> acl add permit|deny <src_ip/mask> <dst_ip/mask> [proto] [src_port] [dst_port]\n"
+        "  <router> acl show | clear        inspect or clear ACL rules\n"
         "\n"
         "Layer 2 inspection:\n"
         "  <host> arping <ip>          send ARP request only\n"
@@ -1182,6 +1192,68 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
         std::cout << "Usage: " << router->name()
                   << " ip route   |  " << router->name()
                   << " ip route add <dest/cidr> <next_hop|0.0.0.0> <port> [vlan]\n";
+        return;
+    }
+
+    if (action == "acl") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << router->name()
+                    << " acl <add|show|clear> ...\n";
+            return;
+        }
+
+        const std::string& sub = tokens[2];
+
+        if (sub == "show") {
+            router->printAclRules(std::cout);
+            return;
+        }
+
+        if (sub == "clear") {
+            router->clearAclRules();
+            std::cout << "[" << router->name() << "] ACL cleared\n";
+            return;
+        }
+
+        if (sub == "add") {
+            if (tokens.size() < 6) {
+                std::cout << "Usage: " << router->name()
+                        << " acl add permit|deny <src_ip/mask> <dst_ip/mask> [proto] [src_port] [dst_port]\n";
+                return;
+            }
+
+            ACLRule rule;
+            if (tokens[3] == "permit") rule.action = ACLAction::Permit;
+            else if (tokens[3] == "deny") rule.action = ACLAction::Deny;
+            else {
+                std::cout << "ACL action must be permit or deny\n";
+                return;
+            }
+
+            rule.sourceCidr = tokens[4];
+            rule.destinationCidr = tokens[5];
+
+            if (tokens.size() >= 7) {
+                if (tokens[6] == "any" || tokens[6] == "ip") rule.protocol = -1;
+                else if (tokens[6] == "icmp") rule.protocol = kIPProtocolICMP;
+                else if (tokens[6] == "tcp") rule.protocol = kIPProtocolTCP;
+                else if (tokens[6] == "udp") rule.protocol = kIPProtocolUDP;
+                else rule.protocol = parseIntegerArgument(tokens[6], "protocol");
+            }
+
+            if (tokens.size() >= 8) {
+                rule.sourcePort = parseAclPortArgument(tokens[7], "src_port");
+            }
+            if (tokens.size() >= 9) {
+                rule.destinationPort = parseAclPortArgument(tokens[8], "dst_port");
+            }
+
+            router->addAclRule(rule);
+            std::cout << "[" << router->name() << "] ACL rule added\n";
+            return;
+        }
+
+        std::cout << "Unknown ACL action: " << sub << "\n";
         return;
     }
 

@@ -2,6 +2,7 @@
 
 #include "core/node.hpp"
 #include "layer3/ipv4.hpp"
+#include "layer3/acl.hpp"
 
 #include <cstdint>
 #include <iosfwd>
@@ -84,12 +85,16 @@ public:
                                         int ingressVlanId = -1);
 
     void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) override;
+    void addAclRule(const ACLRule& rule);
+    void clearAclRules();
+    void printAclRules(std::ostream& out) const;
 
 private:
     std::vector<RouterInterface> interfaces_;
     std::vector<RoutingTableEntry> routingTable_;
     std::unordered_map<std::string, RouterArpEntry> arpCache_;
     std::unordered_map<std::string, std::vector<RouterPendingPacket>> arpQueue_;
+    AccessControlList acl_;
 
     bool ownsIp(const std::string& ipAddress) const;
     bool acceptsVlan(int port, int vlanId) const;
