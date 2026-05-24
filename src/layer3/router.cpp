@@ -482,6 +482,8 @@ void Router::routePacket(Interface* ingressInterface,
         return;
     }
 
+    nat_.translateInbound(packet, ingressPort);
+
     if (ownsIp(packet.destinationIp)) {
         if (packet.protocol != kIPProtocolICMP) {
             std::cout << "[" << name() << "] IPv4 untuk router sendiri, protocol "
@@ -538,10 +540,16 @@ void Router::routePacket(Interface* ingressInterface,
         return;
     }
 
+    int outVlan = effectiveVlanForRoute(*route);
+    int outPort = route->outInterface;
+    std::string publicIp = sourceIpForPort(outPort, outVlan);
+
+    nat_.translateOutbound(packet, ingressPort, outPort, publicIp);
+
     sendLayer3Packet(nextHopForRoute(*route, packet.destinationIp),
-                     route->outInterface,
+                     outPort,
                      packet.toBytes(),
-                     effectiveVlanForRoute(*route));
+                     outVlan);
 }
 
 void Router::sendIcmpTimeExceeded(const IPv4Packet& originalPacket,
@@ -705,6 +713,26 @@ void Router::clearAclRules() {
 
 void Router::printAclRules(std::ostream& out) const {
     acl_.print(out);
+}
+
+void Router::markNatInside(int port) {
+    if (interfaceByPort(port) == nullptr) {
+        throw std::runtime_error("NAT inside requires a routed interface on port " +
+                                 std::to_string(port));
+    }
+    nat_.markInside(port);
+}
+
+void Router::markNatOutside(int port) {
+    if (interfaceByPort(port) == nullptr) {
+        throw std::runtime_error("NAT outside requires a routed interface on port " +
+                                 std::to_string(port));
+    }
+    nat_.markOutside(port);
+}
+
+void Router::printNatTable(std::ostream& out) const {
+    nat_.print(out);
 }
 
 } // namespace magi

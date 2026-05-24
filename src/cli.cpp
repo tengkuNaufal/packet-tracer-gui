@@ -266,7 +266,10 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <router> arp -d                              clear ARP cache\n"
                 "  <router> acl add permit|deny <src> <dst> [proto] [src_port] [dst_port]\n"
                 "  <router> acl show                            show ACL rules\n"
-                "  <router> acl clear                           clear ACL rules\n";
+                "  <router> acl clear                           clear ACL rules\n"
+                "  <router> nat inside <port>                   mark NAT inside interface\n"
+                "  <router> nat outside <port>                  mark NAT outside interface\n"
+                "  <router> nat show                            show NAT/PAT table\n";
             return;
         }
     }
@@ -296,6 +299,9 @@ void CLI::cmdHelp(const Tokens& tokens) {
         "  <router> arp [-d]                show or clear router ARP cache\n"
         "  <router> acl add permit|deny <src_ip/mask> <dst_ip/mask> [proto] [src_port] [dst_port]\n"
         "  <router> acl show | clear        inspect or clear ACL rules\n"
+        "  <router> nat inside <port>       mark private-side interface\n"
+        "  <router> nat outside <port>      mark public-side interface\n"
+        "  <router> nat show                show PAT translations\n"
         "\n"
         "Layer 2 inspection:\n"
         "  <host> arping <ip>          send ARP request only\n"
@@ -1254,6 +1260,48 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
         }
 
         std::cout << "Unknown ACL action: " << sub << "\n";
+        return;
+    }
+
+    if (action == "nat") {
+        if (tokens.size() < 3) {
+            std::cout << "Usage: " << router->name()
+                    << " nat <inside|outside|show> ...\n";
+            return;
+        }
+
+        const std::string& sub = tokens[2];
+
+        if (sub == "inside") {
+            if (tokens.size() < 4) {
+                std::cout << "Usage: " << router->name()
+                        << " nat inside <interface_port>\n";
+                return;
+            }
+            int port = parseIntegerArgument(tokens[3], "interface_port");
+            router->markNatInside(port);
+            std::cout << "[" << router->name() << "] NAT inside port " << port << "\n";
+            return;
+        }
+
+        if (sub == "outside") {
+            if (tokens.size() < 4) {
+                std::cout << "Usage: " << router->name()
+                        << " nat outside <interface_port>\n";
+                return;
+            }
+            int port = parseIntegerArgument(tokens[3], "interface_port");
+            router->markNatOutside(port);
+            std::cout << "[" << router->name() << "] NAT outside port " << port << "\n";
+            return;
+        }
+
+        if (sub == "show") {
+            router->printNatTable(std::cout);
+            return;
+        }
+
+        std::cout << "Unknown NAT action: " << sub << "\n";
         return;
     }
 
