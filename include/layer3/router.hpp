@@ -26,6 +26,18 @@ struct RoutingTableEntry {
     int vlanId = -1;
 };
 
+enum class RouteSource {
+    Connected,
+    Static,
+    Rip
+};
+
+struct RouterRouteRecord {
+    RoutingTableEntry entry;
+    RouteSource source = RouteSource::Static;
+    std::uint32_t metric = 1;
+};
+
 struct RouterArpEntry {
     std::string ipAddress;
     std::string macAddress;
@@ -93,11 +105,13 @@ public:
 private:
     std::vector<RouterInterface> interfaces_;
     std::vector<RoutingTableEntry> routingTable_;
+    std::vector<RouterRouteRecord> routeRecords_;
     std::vector<RIPLearnedRoute> ripRoutes_;
     std::unordered_map<std::string, RouterArpEntry> arpCache_;
     std::unordered_map<std::string, std::vector<RouterPendingPacket>> arpQueue_;
 
     bool ownsIp(const std::string& ipAddress) const;
+    const RouterRouteRecord* routeRecordFor(const RoutingTableEntry* route) const;
     bool acceptsVlan(int port, int vlanId) const;
     const RouterInterface* interfaceByPortAndVlan(int port, int vlanId) const;
     int effectiveVlanForRoute(const RoutingTableEntry& route) const;
@@ -119,6 +133,11 @@ private:
                          const std::string& sourceIp,
                          int ingressPort,
                          int vlanId);
+    void rebuildRoutingTableFromRecords();
+    bool hasNonRipRouteTo(const std::string& destinationCidr) const;
+    void upsertRipRouteRecord(const RIPLearnedRoute& learned);
+    void removeRipRouteRecord(const std::string& destinationCidr,
+                              const std::string& nextHopIp);
 };
 
 } // namespace magi

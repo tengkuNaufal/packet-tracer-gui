@@ -53,6 +53,18 @@ bool noNextHop(const std::string& nextHop) {
     return nextHop.empty() || nextHop == "0.0.0.0";
 }
 
+const char* routeSourceName(RouteSource source) {
+    switch (source) {
+        case RouteSource::Connected:
+            return "connected";
+        case RouteSource::Static:
+            return "static";
+        case RouteSource::Rip:
+            return "rip";
+    }
+    return "unknown";
+}
+
 std::uint32_t incrementRipMetric(std::uint32_t metric) {
     if (metric >= kRIPMaxMetric) return kRIPMaxMetric;
     return std::min<std::uint32_t>(kRIPMaxMetric, metric + 1);
@@ -111,7 +123,12 @@ void Router::addRoutedInterface(int port, std::string ipAddress, int vlanId) {
     connected.nextHopIp = "";
     connected.outInterface = port;
     connected.vlanId = vlanId;
-    routingTable_.push_back(std::move(connected));
+    routingTable_.push_back(connected);
+    routeRecords_.push_back(RouterRouteRecord{
+        connected,
+        RouteSource::Connected,
+        0
+    });
 }
 
 bool Router::removeRoutedInterface(int port) {
@@ -125,6 +142,20 @@ bool Router::removeRoutedInterface(int port) {
         std::remove_if(routingTable_.begin(), routingTable_.end(),
             [port](const RoutingTableEntry& route) { return route.outInterface == port; }),
         routingTable_.end());
+
+    routeRecords_.erase(
+        std::remove_if(routeRecords_.begin(), routeRecords_.end(),
+            [port](const RouterRouteRecord& record) {
+                return record.entry.outInterface == port;
+            }),
+        routeRecords_.end());
+
+    ripRoutes_.erase(
+        std::remove_if(ripRoutes_.begin(), ripRoutes_.end(),
+            [port](const RIPLearnedRoute& route) {
+                return route.learnedInterface == port;
+            }),
+        ripRoutes_.end());
 
     removeInterface(port);
     return interfaces_.size() != oldSize;
@@ -170,11 +201,18 @@ void Router::addRoute(std::string destinationCidr,
     entry.outInterface = outInterface;
     entry.vlanId = vlanId;
 
-    routingTable_.push_back(std::move(entry));
+    routingTable_.push_back(entry);
+    routeRecords_.push_back(RouterRouteRecord{
+        entry,
+        RouteSource::Static,
+        1
+    });
 }
 
 void Router::clearRoutingTable() {
     routingTable_.clear();
+    routeRecords_.clear();
+    ripRoutes_.clear();
 
     for (const auto& iface : interfaces_) {
         RoutingTableEntry connected;
@@ -183,7 +221,12 @@ void Router::clearRoutingTable() {
         connected.nextHopIp = "";
         connected.outInterface = iface.port;
         connected.vlanId = iface.vlanId;
-        routingTable_.push_back(std::move(connected));
+        routingTable_.push_back(connected);
+        routeRecords_.push_back(RouterRouteRecord{
+            connected,
+            RouteSource::Connected,
+            0
+        });
     }
 }
 
@@ -197,19 +240,15 @@ const std::vector<RIPLearnedRoute>& Router::ripRoutes() const {
 
 std::vector<RIPEntry> Router::ripAdvertisedRoutes() const {
     std::vector<RIPEntry> entries;
-    entries.reserve(routingTable_.size() + ripRoutes_.size());
+    entries.reserve(routeRecords_.size());
 
-    for (const auto& route : routingTable_) {
+    for (const auto& record : routeRecords_) {
         RIPEntry entry;
-        entry.destinationNetwork = route.destinationCidr;
-        entry.prefixLen = route.prefixLen;
-        entry.nextHop = route.nextHopIp;
-        entry.metric = 1;
+        entry.destinationNetwork = record.entry.destinationCidr;
+        entry.prefixLen = record.entry.prefixLen;
+        entry.nextHop = record.entry.nextHopIp;
+        entry.metric = std::max<std::uint32_t>(1, record.metric);
         entries.push_back(std::move(entry));
-    }
-
-    for (const auto& learned : ripRoutes_) {
-        entries.push_back(learned.entry);
     }
 
     return entries;
@@ -229,20 +268,38 @@ const RoutingTableEntry* Router::longestPrefixMatch(const std::string& destinati
     return best;
 }
 
+const RouterRouteRecord* Router::routeRecordFor(const RoutingTableEntry* route) const {
+    if (route == nullptr) return nullptr;
+    for (const auto& record : routeRecords_) {
+        if (record.entry.destinationCidr == route->destinationCidr &&
+            record.entry.nextHopIp == route->nextHopIp &&
+            record.entry.outInterface == route->outInterface &&
+            record.entry.vlanId == route->vlanId) {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
 void Router::printRoutingTable(std::ostream& out) const {
     out << "[" << name() << "] Routing Table\n";
     out << "  " << std::left
         << std::setw(20) << "DESTINATION"
         << std::setw(16) << "NEXT_HOP"
         << std::setw(8) << "IFACE"
-        << "VLAN\n";
+        << std::setw(8) << "VLAN"
+        << std::setw(10) << "SOURCE"
+        << "METRIC\n";
 
     for (const auto& route : routingTable_) {
+        const RouterRouteRecord* record = routeRecordFor(&route);
         out << "  " << std::left
             << std::setw(20) << route.destinationCidr
             << std::setw(16) << (route.nextHopIp.empty() ? "connected" : route.nextHopIp)
             << std::setw(8) << route.outInterface
-            << (route.vlanId == EthernetFrame::kNoVlan ? "-" : std::to_string(route.vlanId))
+            << std::setw(8) << (route.vlanId == EthernetFrame::kNoVlan ? "-" : std::to_string(route.vlanId))
+            << std::setw(10) << (record ? routeSourceName(record->source) : "unknown")
+            << (record ? record->metric : 1)
             << '\n';
     }
 }
@@ -879,6 +936,7 @@ void Router::applyRipMessage(const RIPMessage& message,
                           << advertised.destinationNetwork << " from "
                           << sourceIp << "\n";
                 ripRoutes_.erase(existing);
+                removeRipRouteRecord(advertised.destinationNetwork, sourceIp);
             } else {
                 std::cout << "[" << name() << ":RIP] ignore unreachable "
                           << advertised.destinationNetwork << " from "
@@ -902,6 +960,7 @@ void Router::applyRipMessage(const RIPMessage& message,
                       << " via " << learned.entry.nextHop
                       << " metric " << learned.entry.metric << "\n";
             ripRoutes_.push_back(std::move(learned));
+            upsertRipRouteRecord(ripRoutes_.back());
             continue;
         }
 
@@ -912,6 +971,7 @@ void Router::applyRipMessage(const RIPMessage& message,
                       << " via " << learned.entry.nextHop
                       << " metric " << learned.entry.metric << "\n";
             *existing = std::move(learned);
+            upsertRipRouteRecord(*existing);
         } else {
             std::cout << "[" << name() << ":RIP] keep existing "
                       << existing->entry.destinationNetwork
@@ -919,6 +979,74 @@ void Router::applyRipMessage(const RIPMessage& message,
                       << ", ignore metric " << metric
                       << " from " << sourceIp << "\n";
         }
+    }
+}
+
+void Router::rebuildRoutingTableFromRecords() {
+    routingTable_.clear();
+    routingTable_.reserve(routeRecords_.size());
+    for (const auto& record : routeRecords_) {
+        routingTable_.push_back(record.entry);
+    }
+}
+
+bool Router::hasNonRipRouteTo(const std::string& destinationCidr) const {
+    std::string normalized = cidrNetwork(destinationCidr);
+    for (const auto& record : routeRecords_) {
+        if (record.entry.destinationCidr == normalized &&
+            record.source != RouteSource::Rip) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Router::upsertRipRouteRecord(const RIPLearnedRoute& learned) {
+    if (hasNonRipRouteTo(learned.entry.destinationNetwork)) {
+        return;
+    }
+
+    RoutingTableEntry entry;
+    entry.destinationCidr = cidrNetwork(learned.entry.destinationNetwork);
+    entry.prefixLen = learned.entry.prefixLen;
+    entry.nextHopIp = cleanIp(learned.entry.nextHop);
+    entry.outInterface = learned.learnedInterface;
+    entry.vlanId = learned.learnedVlanId;
+
+    auto sameRipDestination = [&](const RouterRouteRecord& record) {
+        return record.source == RouteSource::Rip &&
+               record.entry.destinationCidr == entry.destinationCidr;
+    };
+    auto existing = std::find_if(routeRecords_.begin(), routeRecords_.end(),
+                                 sameRipDestination);
+
+    RouterRouteRecord record{entry, RouteSource::Rip, learned.entry.metric};
+    if (existing == routeRecords_.end()) {
+        routeRecords_.push_back(std::move(record));
+    } else if (learned.entry.metric <= existing->metric ||
+               existing->entry.nextHopIp == entry.nextHopIp) {
+        *existing = std::move(record);
+    }
+
+    rebuildRoutingTableFromRecords();
+}
+
+void Router::removeRipRouteRecord(const std::string& destinationCidr,
+                                  const std::string& nextHopIp) {
+    std::string normalizedDestination = cidrNetwork(destinationCidr);
+    std::string normalizedNextHop = cleanIp(nextHopIp);
+    std::size_t originalSize = routeRecords_.size();
+
+    routeRecords_.erase(std::remove_if(routeRecords_.begin(), routeRecords_.end(),
+                                       [&](const RouterRouteRecord& record) {
+                                           return record.source == RouteSource::Rip &&
+                                                  record.entry.destinationCidr == normalizedDestination &&
+                                                  record.entry.nextHopIp == normalizedNextHop;
+                                       }),
+                        routeRecords_.end());
+
+    if (routeRecords_.size() != originalSize) {
+        rebuildRoutingTableFromRecords();
     }
 }
 
