@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/node.hpp"
+#include "layer3/ip_fragment.hpp"
 #include "layer4/tcp_socket.hpp"
 #include "layer7/dhcp_client.hpp"
 #include "layer7/dhcp_server.hpp"
@@ -177,6 +178,7 @@ private:
     bool hasLastIcmpObservation_ = false;
     IcmpObservation lastIcmpObservation_;
     std::unique_ptr<DNSClient> dnsClient_;
+    IPReassembler reassembler_;
     std::unique_ptr<DHCPClient> dhcpClient_;
     std::unique_ptr<DHCPServer> dhcpServer_;
     std::unique_ptr<DNSServer> dnsServer_;

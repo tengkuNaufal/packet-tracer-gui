@@ -454,7 +454,7 @@ bool Topology::hasNode(const std::string& name) const {
 
 Link* Topology::link(const std::string& deviceA, int portA,
                      const std::string& deviceB, int portB,
-                     int delayMs) {
+                     int delayMs, std::size_t mtu) {
     Node* a = getNode(deviceA);
     Node* b = getNode(deviceB);
     if (!a) throw std::runtime_error("Unknown device: " + deviceA);
@@ -491,7 +491,7 @@ Link* Topology::link(const std::string& deviceA, int portA,
         throw std::runtime_error(deviceB + ":" + std::to_string(portB) + " is already connected");
     }
 
-    auto linkPtr = std::make_unique<Link>(ifaceA, ifaceB, delayMs);
+    auto linkPtr = std::make_unique<Link>(ifaceA, ifaceB, delayMs, mtu);
     Link* raw = linkPtr.get();
     links_.push_back(std::move(linkPtr));
     return raw;
@@ -499,7 +499,7 @@ Link* Topology::link(const std::string& deviceA, int portA,
 
 Link* Topology::link(const std::string& endpointA,
                      const std::string& endpointB,
-                     int delayMs) {
+                     int delayMs, std::size_t mtu) {
     EndpointSpec a = parseEndpointSpec(endpointA);
     EndpointSpec b = parseEndpointSpec(endpointB);
     Node* nodeA = getNode(a.name);
@@ -547,7 +547,7 @@ Link* Topology::link(const std::string& endpointA,
     if (nodeA == nodeB) reservedForB.push_back(portA);
     int portB = (b.port < 0) ? firstAvailablePort(nodeB, reservedForB) : b.port;
 
-    return link(a.name, portA, b.name, portB, delayMs);
+    return link(a.name, portA, b.name, portB, delayMs, mtu);
 }
 
 bool Topology::unlink(const std::string& deviceA, int portA,

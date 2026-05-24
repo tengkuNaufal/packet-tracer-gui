@@ -4,6 +4,7 @@
 #include "layer2/arp.hpp"
 #include "layer2/ethernet.hpp"
 #include "layer3/icmp.hpp"
+#include "layer3/ip_fragment.hpp"
 #include "layer3/ipv4.hpp"
 #include "layer4/tcp.hpp"
 #include "layer4/udp.hpp"
@@ -750,6 +751,13 @@ void Host::handleIPv4(const ByteBuffer& payload) {
 
     if (!packet.hasValidChecksum()) {
         std::cout << "[" << name() << "] Drop IPv4: checksum tidak valid\n";
+        return;
+    }
+
+    if (packet.isFragmented()) {
+        auto complete = reassembler_.insert(packet);
+        if (!complete.has_value()) return;
+        handleIPv4(complete->toBytes());
         return;
     }
 
