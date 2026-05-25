@@ -16,13 +16,11 @@
 #include "layer7/http_server.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
 #include <ostream>
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -30,13 +28,8 @@ namespace magi {
 
 namespace {
 
-std::string stripCidr(const std::string& ipAddress) {
-    auto slash = ipAddress.find('/');
-    return slash == std::string::npos ? ipAddress : ipAddress.substr(0, slash);
-}
-
 bool isLimitedBroadcastIp(const std::string& ipAddress) {
-    return stripCidr(ipAddress) == "255.255.255.255";
+    return IPv4Packet::stripCidr(ipAddress) == "255.255.255.255";
 }
 
 std::string displayIpOrZero(const std::string& ipAddress) {
@@ -47,52 +40,6 @@ std::string lowercase(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return value;
-}
-
-std::array<int, 4> parseIPv4Address(const std::string& value) {
-    std::array<int, 4> octets{};
-    std::istringstream stream(stripCidr(value));
-    std::string token;
-
-    for (int i = 0; i < 4; ++i) {
-        if (!std::getline(stream, token, '.')) {
-            throw std::invalid_argument("Invalid IPv4 address: " + value);
-        }
-
-        std::size_t consumed = 0;
-        int octet = std::stoi(token, &consumed);
-        if (consumed != token.size() || octet < 0 || octet > 255) {
-            throw std::invalid_argument("Invalid IPv4 address: " + value);
-        }
-
-        octets[i] = octet;
-    }
-
-    if (std::getline(stream, token, '.')) {
-        throw std::invalid_argument("Invalid IPv4 address: " + value);
-    }
-
-    return octets;
-}
-
-std::uint32_t ipToUint32(const std::string& ipAddress) {
-    auto octets = parseIPv4Address(ipAddress);
-    return (static_cast<std::uint32_t>(octets[0]) << 24) |
-           (static_cast<std::uint32_t>(octets[1]) << 16) |
-           (static_cast<std::uint32_t>(octets[2]) << 8) |
-           static_cast<std::uint32_t>(octets[3]);
-}
-
-std::uint32_t prefixMask(int prefixLen) {
-    if (prefixLen <= 0) {
-        return 0;
-    }
-
-    if (prefixLen >= 32) {
-        return 0xFFFFFFFFu;
-    }
-
-    return 0xFFFFFFFFu << (32 - prefixLen);
 }
 
 ByteBuffer makePingPayload() {
@@ -149,27 +96,11 @@ void Host::clearArpCache() {
 }
 
 std::string Host::getIP() const {
-    return stripCidr(ipAddress_);
+    return IPv4Packet::stripCidr(ipAddress_);
 }
 
 int Host::getPrefixLen() const {
-    auto slash = ipAddress_.find('/');
-    if (slash == std::string::npos) {
-        return 32;
-    }
-
-    std::string prefix = ipAddress_.substr(slash + 1);
-    if (prefix.empty()) {
-        throw std::invalid_argument("CIDR prefix cannot be empty: " + ipAddress_);
-    }
-
-    std::size_t consumed = 0;
-    int prefixLen = std::stoi(prefix, &consumed);
-    if (consumed != prefix.size() || prefixLen < 0 || prefixLen > 32) {
-        throw std::invalid_argument("Invalid CIDR prefix: " + ipAddress_);
-    }
-
-    return prefixLen;
+    return IPv4Packet::prefixLength(ipAddress_);
 }
 
 bool Host::isSameSubnet(const std::string& targetIp) const {
@@ -177,9 +108,9 @@ bool Host::isSameSubnet(const std::string& targetIp) const {
         return false;
     }
 
-    std::uint32_t ownIp = ipToUint32(getIP());
-    std::uint32_t target = ipToUint32(targetIp);
-    std::uint32_t mask = prefixMask(getPrefixLen());
+    std::uint32_t ownIp = IPv4Packet::ipToUint32(getIP());
+    std::uint32_t target = IPv4Packet::ipToUint32(targetIp);
+    std::uint32_t mask = IPv4Packet::prefixMask(getPrefixLen());
     return (ownIp & mask) == (target & mask);
 }
 
@@ -194,7 +125,7 @@ std::string Host::getMAC() const {
 
 std::string Host::resolveNextHop(const std::string& targetIp) const {
     if (isSameSubnet(targetIp)) {
-        return stripCidr(targetIp);
+        return IPv4Packet::stripCidr(targetIp);
     }
 
     if (defaultGateway_.empty()) {
@@ -202,20 +133,20 @@ std::string Host::resolveNextHop(const std::string& targetIp) const {
                                  " has no default gateway for " + targetIp);
     }
 
-    return stripCidr(defaultGateway_);
+    return IPv4Packet::stripCidr(defaultGateway_);
 }
 
 bool Host::hasArpEntry(const std::string& ipAddress) const {
-    return arpCache_.count(stripCidr(ipAddress)) > 0;
+    return arpCache_.count(IPv4Packet::stripCidr(ipAddress)) > 0;
 }
 
 std::string Host::lookupArp(const std::string& ipAddress) const {
-    auto found = arpCache_.find(stripCidr(ipAddress));
+    auto found = arpCache_.find(IPv4Packet::stripCidr(ipAddress));
     return found == arpCache_.end() ? "" : found->second.macAddress;
 }
 
 void Host::updateArpCache(const std::string& ipAddress, const std::string& macAddress) {
-    std::string normalizedIp = stripCidr(ipAddress);
+    std::string normalizedIp = IPv4Packet::stripCidr(ipAddress);
     arpCache_[normalizedIp] = ARPCacheEntry{normalizedIp, lowercase(macAddress)};
 }
 
@@ -234,11 +165,11 @@ void Host::printArpCache(std::ostream& out) const {
 }
 
 void Host::queuePacket(const std::string& targetIp, const ByteBuffer& l3Bytes) {
-    arpQueue_[stripCidr(targetIp)].push_back(l3Bytes);
+    arpQueue_[IPv4Packet::stripCidr(targetIp)].push_back(l3Bytes);
 }
 
 void Host::flushQueue(const std::string& targetIp) {
-    std::string nextHopIp = stripCidr(targetIp);
+    std::string nextHopIp = IPv4Packet::stripCidr(targetIp);
     std::string dstMac = lookupArp(nextHopIp);
     if (dstMac.empty()) {
         return;
@@ -262,7 +193,7 @@ void Host::flushQueue(const std::string& targetIp) {
 }
 
 void Host::sendArpRequest(const std::string& targetIp) {
-    std::string cleanTargetIp = stripCidr(targetIp);
+    std::string cleanTargetIp = IPv4Packet::stripCidr(targetIp);
     ARPPacket packet(ARPOperation::Request,
                      getMAC(),
                      getIP(),
@@ -309,7 +240,7 @@ void Host::sendIcmpEchoRequest(const std::string& targetIp,
         throw std::runtime_error("Host " + name() + " has no IP address");
     }
 
-    std::string cleanTargetIp = stripCidr(targetIp);
+    std::string cleanTargetIp = IPv4Packet::stripCidr(targetIp);
     ICMPMessage icmp = ICMPMessage::echoRequest(
         0x4D47,
         sequenceNumber,
@@ -357,7 +288,7 @@ std::uint16_t Host::udpSend(const std::string& destinationIp,
                             std::uint16_t destinationPort,
                             ByteBuffer payload,
                             std::uint16_t sourcePort) {
-    std::string cleanDestinationIp = stripCidr(destinationIp);
+    std::string cleanDestinationIp = IPv4Packet::stripCidr(destinationIp);
     bool limitedBroadcast = isLimitedBroadcastIp(cleanDestinationIp);
     if (ipAddress_.empty() && !limitedBroadcast) {
         throw std::runtime_error("Host " + name() + " has no IP address");
@@ -417,6 +348,10 @@ std::optional<UdpDatagramRecord> Host::udpReadFrom(std::uint16_t port) {
 }
 
 bool Host::tcpListen(std::uint16_t port) {
+    return tcpListen(getIP(), port);
+}
+
+bool Host::tcpListen(const std::string& localIp, std::uint16_t port) {
     cleanupClosedTcpSockets();
 
     if (!isValidPort(port)) {
@@ -424,14 +359,40 @@ bool Host::tcpListen(std::uint16_t port) {
         return false;
     }
 
-    std::string key = tcpSocketKey(getIP(), port, "", 0);
+    std::string cleanLocalIp = IPv4Packet::stripCidr(localIp.empty() ? getIP() : localIp);
+    if (cleanLocalIp.empty()) {
+        cleanLocalIp = "0.0.0.0";
+    }
+    if (cleanLocalIp != "0.0.0.0" && cleanLocalIp != getIP()) {
+        std::cout << "[" << name() << ":TCP] listen gagal: IP "
+                  << cleanLocalIp << " bukan milik host ini\n";
+        return false;
+    }
+
+    auto conflictsWithLocalBind = [&](const TcpSocketEntry& entry) {
+        if (!entry.listener) return false;
+        if (entry.tuple.local.port != port) return false;
+        return entry.tuple.local.ipAddress == cleanLocalIp ||
+               entry.tuple.local.ipAddress == "0.0.0.0" ||
+               cleanLocalIp == "0.0.0.0";
+    };
+
+    for (const auto& item : tcpSockets_) {
+        if (conflictsWithLocalBind(item.second)) {
+            std::cout << "[" << name() << ":TCP] port " << port
+                      << " sudah listening\n";
+            return false;
+        }
+    }
+
+    std::string key = tcpSocketKey(cleanLocalIp, port, "", 0);
     if (tcpSockets_.count(key) > 0) {
         std::cout << "[" << name() << ":TCP] port " << port
                   << " sudah listening\n";
         return false;
     }
 
-    TCPEndpoint local{getIP(), port};
+    TCPEndpoint local{cleanLocalIp, port};
     auto socket = makeTcpSocket(local);
     socket->bind(local.ipAddress, local.port);
     socket->listen();
@@ -443,7 +404,7 @@ bool Host::tcpListen(std::uint16_t port) {
     tcpSockets_.emplace(key, std::move(entry));
 
     std::cout << "[" << name() << ":TCP] Listening on "
-              << getIP() << ":" << port << "\n";
+              << cleanLocalIp << ":" << port << "\n";
     return true;
 }
 
@@ -451,13 +412,16 @@ std::optional<TCPFourTuple> Host::tcpAccept(const std::string& localIp,
                                             std::uint16_t localPort) {
     cleanupClosedTcpSockets();
 
-    std::string cleanLocalIp = stripCidr(localIp);
+    std::string cleanLocalIp = IPv4Packet::stripCidr(localIp);
     for (auto& item : tcpSockets_) {
         TcpSocketEntry& entry = item.second;
         if (entry.listener) continue;
         if (entry.acceptedByApp) continue;
         if (!entry.socket) continue;
-        if (entry.tuple.local.ipAddress != cleanLocalIp) continue;
+        if (cleanLocalIp != "0.0.0.0" &&
+            entry.tuple.local.ipAddress != cleanLocalIp) {
+            continue;
+        }
         if (entry.tuple.local.port != localPort) continue;
 
         TCPState state = entry.socket->state();
@@ -491,7 +455,7 @@ bool Host::tcpConnect(const std::string& destinationIp, std::uint16_t destinatio
         return false;
     }
 
-    std::string cleanDestinationIp = stripCidr(destinationIp);
+    std::string cleanDestinationIp = IPv4Packet::stripCidr(destinationIp);
     if (findTcpConnection(cleanDestinationIp, destinationPort) != nullptr) {
         std::cout << "[" << name() << ":TCP] koneksi ke "
                   << cleanDestinationIp << ":" << destinationPort
@@ -519,7 +483,12 @@ bool Host::tcpConnect(const std::string& destinationIp, std::uint16_t destinatio
               << local.ipAddress << ":" << local.port
               << " -> " << remote.ipAddress << ":" << remote.port << "\n";
     rawSocket->connect(remote.ipAddress, remote.port);
-    return true;
+    bool established = rawSocket->isEstablished();
+    if (!established) {
+        std::cout << "[" << name() << ":TCP] connect belum ESTABLISHED ke "
+                  << remote.ipAddress << ":" << remote.port << "\n";
+    }
+    return established;
 }
 
 bool Host::tcpSend(const std::string& destinationIp,
@@ -527,7 +496,7 @@ bool Host::tcpSend(const std::string& destinationIp,
                    ByteBuffer payload) {
     cleanupClosedTcpSockets();
 
-    TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
+    TcpSocketEntry* entry = findTcpConnection(IPv4Packet::stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
         std::cout << "[" << name() << ":TCP] send gagal: socket tidak ditemukan\n";
@@ -543,7 +512,7 @@ bool Host::tcpSendOutOfOrder(const std::string& destinationIp,
                              ByteBuffer secondPayload) {
     cleanupClosedTcpSockets();
 
-    TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
+    TcpSocketEntry* entry = findTcpConnection(IPv4Packet::stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
         std::cout << "[" << name() << ":TCP] send_ooo gagal: socket tidak ditemukan\n";
@@ -559,7 +528,7 @@ ByteBuffer Host::tcpRead(const std::string& destinationIp,
                          std::size_t maxBytes) {
     cleanupClosedTcpSockets();
 
-    TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
+    TcpSocketEntry* entry = findTcpConnection(IPv4Packet::stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
         std::cout << "[" << name() << ":TCP] read gagal: socket tidak ditemukan\n";
@@ -572,7 +541,7 @@ ByteBuffer Host::tcpRead(const std::string& destinationIp,
 bool Host::tcpClose(const std::string& destinationIp, std::uint16_t destinationPort) {
     cleanupClosedTcpSockets();
 
-    TcpSocketEntry* entry = findTcpConnection(stripCidr(destinationIp),
+    TcpSocketEntry* entry = findTcpConnection(IPv4Packet::stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
         std::cout << "[" << name() << ":TCP] close gagal: socket tidak ditemukan\n";
@@ -721,7 +690,7 @@ void Host::handleARP(const ByteBuffer& payload) {
     updateArpCache(packet.senderIp, packet.senderMac);
     flushQueue(packet.senderIp);
 
-    if (packet.isRequest() && stripCidr(packet.targetIp) == getIP()) {
+    if (packet.isRequest() && IPv4Packet::stripCidr(packet.targetIp) == getIP()) {
         ARPPacket reply(ARPOperation::Reply,
                         getMAC(),
                         getIP(),
@@ -761,7 +730,7 @@ void Host::handleIPv4(const ByteBuffer& payload) {
         return;
     }
 
-    std::string cleanDestinationIp = stripCidr(packet.destinationIp);
+    std::string cleanDestinationIp = IPv4Packet::stripCidr(packet.destinationIp);
     if (cleanDestinationIp != getIP() && !isLimitedBroadcastIp(cleanDestinationIp)) {
         std::cout << "[" << name() << "] Drop IPv4: destination "
                   << packet.destinationIp << " bukan IP host ini\n";
@@ -934,6 +903,13 @@ void Host::handleTCP(const IPv4Packet& packet) {
                                                "",
                                                0);
         auto listener = tcpSockets_.find(listenerKey);
+        if (listener == tcpSockets_.end()) {
+            listenerKey = tcpSocketKey("0.0.0.0",
+                                       tuple.local.port,
+                                       "",
+                                       0);
+            listener = tcpSockets_.find(listenerKey);
+        }
         if (listener != tcpSockets_.end() &&
             listener->second.listener &&
             segment.hasFlag(kTCPFlagSYN)) {
@@ -1057,7 +1033,7 @@ const TcpSocketEntry* Host::findTcpSocket(const TCPFourTuple& tuple) const {
 
 TcpSocketEntry* Host::findTcpConnection(const std::string& destinationIp,
                                         std::uint16_t destinationPort) {
-    std::string cleanDestinationIp = stripCidr(destinationIp);
+    std::string cleanDestinationIp = IPv4Packet::stripCidr(destinationIp);
     for (auto& item : tcpSockets_) {
         TcpSocketEntry& entry = item.second;
         if (entry.listener) continue;

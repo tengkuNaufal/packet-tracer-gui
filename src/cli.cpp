@@ -530,7 +530,8 @@ void CLI::cmdShow(const Tokens& tokens) {
             if (!a || !b) continue;
             std::cout << "  " << a->node()->name() << ":" << a->portNumber()
                       << " <-> " << b->node()->name() << ":" << b->portNumber()
-                      << "  delay=" << l->delayMs() << "ms\n";
+                      << "  delay=" << l->delayMs() << "ms"
+                      << "  mtu=" << l->mtu() << "B\n";
         }
         return;
     }

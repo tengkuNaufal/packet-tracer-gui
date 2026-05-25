@@ -890,7 +890,8 @@ void Topology::print(std::ostream& out) const {
         if (!a || !b) continue;
         out << "    - " << formatEndpoint(a)
             << " <-> " << formatEndpoint(b)
-            << "  delay=" << l->delayMs() << "ms\n";
+            << "  delay=" << l->delayMs() << "ms"
+            << "  mtu=" << l->mtu() << "B\n";
     }
 
     if (!applications_.empty()) {
@@ -1044,7 +1045,9 @@ void Topology::exportVisualization(const std::string& filename) const {
             << dotHtmlEscape(endpointB)
             << "<BR/><FONT POINT-SIZE=\"9\">delay="
             << link->delayMs()
-            << "ms</FONT>>"
+            << "ms, MTU "
+            << link->mtu()
+            << "B</FONT>>"
             << ", tooltip=" << dotQuoted(endpointA + " <-> " + endpointB)
             << ", len=1.8];\n";
     }
@@ -1148,6 +1151,7 @@ void Topology::save(const std::string& filename) const {
         endpoints.push(formatEndpoint(b));
         entry["endpoints"] = std::move(endpoints);
         entry["delay"] = l->delayMs();
+        entry["mtu"] = static_cast<int>(l->mtu());
         linksArr.push(std::move(entry));
     }
     root["links"] = std::move(linksArr);
@@ -1236,7 +1240,10 @@ void Topology::applyJson(const json::Value& root) {
                 throw std::runtime_error("Each link entry must contain exactly 2 endpoints");
             }
             int delay = l.contains("delay") ? l.at("delay").asInt() : 0;
-            link(endpoints[0].asString(), endpoints[1].asString(), delay);
+            std::size_t mtu = l.contains("mtu")
+                ? static_cast<std::size_t>(l.at("mtu").asInt())
+                : 1500;
+            link(endpoints[0].asString(), endpoints[1].asString(), delay, mtu);
         }
     }
 

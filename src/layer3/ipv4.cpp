@@ -7,14 +7,11 @@ namespace magi {
 namespace {
 
 void pushIp(ByteBuffer& buf, const std::string& ip) {
-    std::string clean = IPv4Packet::stripCidr(ip);
-    std::istringstream ss(clean);
-    std::string token;
-    int count = 0;
-    while (std::getline(ss, token, '.') && count < 4) {
-        buf.push_back(static_cast<std::uint8_t>(std::stoi(token)));
-        ++count;
-    }
+    std::uint32_t value = IPv4Packet::ipToUint32(ip);
+    buf.push_back(static_cast<std::uint8_t>((value >> 24) & 0xFF));
+    buf.push_back(static_cast<std::uint8_t>((value >> 16) & 0xFF));
+    buf.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
+    buf.push_back(static_cast<std::uint8_t>(value & 0xFF));
 }
 
 std::string readIp(const ByteBuffer& buf, std::size_t offset) {
@@ -89,6 +86,12 @@ void IPv4Packet::fromBytes(const ByteBuffer& raw) {
     std::uint8_t versionIhl = raw[0];
     version        = (versionIhl >> 4) & 0x0F;
     ihl            = versionIhl & 0x0F;
+    if (version != 4) {
+        throw std::invalid_argument("IPv4Packet::fromBytes: versi IP bukan IPv4.");
+    }
+    if (ihl < 5) {
+        throw std::invalid_argument("IPv4Packet::fromBytes: IHL kurang dari 5 word.");
+    }
     tos            = raw[1];
     totalLength    = readUint16Be(raw, 2);
     identification = readUint16Be(raw, 4);
@@ -108,7 +111,15 @@ void IPv4Packet::fromBytes(const ByteBuffer& raw) {
         throw std::invalid_argument(
             "IPv4Packet::fromBytes — frame lebih pendek dari IHL.");
     }
-    payload.assign(raw.begin() + hdrLen, raw.end());
+    if (totalLength < hdrLen) {
+        throw std::invalid_argument(
+            "IPv4Packet::fromBytes: totalLength lebih kecil dari header.");
+    }
+    if (raw.size() < totalLength) {
+        throw std::invalid_argument(
+            "IPv4Packet::fromBytes: frame lebih pendek dari totalLength.");
+    }
+    payload.assign(raw.begin() + hdrLen, raw.begin() + totalLength);
 }
 
 std::string IPv4Packet::type() const {
@@ -197,19 +208,28 @@ void IPv4Packet::recomputeChecksum() {
 
 std::uint32_t IPv4Packet::ipToUint32(const std::string& ipAddress) {
     std::string clean = stripCidr(ipAddress);
-    std::istringstream ss(clean);
+    std::istringstream stream(clean);
     std::string token;
     std::uint32_t result = 0;
-    int count = 0;
 
-    while (std::getline(ss, token, '.')) {
-        if (count >= 4) break;
-        result = (result << 8) | static_cast<std::uint32_t>(std::stoi(token));
-        ++count;
+    for (int i = 0; i < 4; ++i) {
+        if (!std::getline(stream, token, '.')) {
+            throw std::invalid_argument(
+                "IPv4Packet::ipToUint32 - format tidak valid: '" + ipAddress + "'");
+        }
+
+        std::size_t consumed = 0;
+        int octet = std::stoi(token, &consumed);
+        if (consumed != token.size() || octet < 0 || octet > 255) {
+            throw std::invalid_argument(
+                "IPv4Packet::ipToUint32 - format tidak valid: '" + ipAddress + "'");
+        }
+
+        result = (result << 8) | static_cast<std::uint32_t>(octet);
     }
-    if (count != 4) {
+    if (std::getline(stream, token, '.')) {
         throw std::invalid_argument(
-            "IPv4Packet::ipToUint32 — format tidak valid: '" + ipAddress + "'");
+            "IPv4Packet::ipToUint32 - format tidak valid: '" + ipAddress + "'");
     }
     return result;
 }
@@ -229,7 +249,20 @@ std::string IPv4Packet::stripCidr(const std::string& ipAddress) {
 int IPv4Packet::prefixLength(const std::string& cidrAddress) {
     auto slash = cidrAddress.find('/');
     if (slash == std::string::npos) return 32;
-    return std::stoi(cidrAddress.substr(slash + 1));
+
+    std::string prefix = cidrAddress.substr(slash + 1);
+    if (prefix.empty()) {
+        throw std::invalid_argument("IPv4Packet::prefixLength - prefix kosong: '" +
+                                    cidrAddress + "'");
+    }
+
+    std::size_t consumed = 0;
+    int prefixLen = std::stoi(prefix, &consumed);
+    if (consumed != prefix.size() || prefixLen < 0 || prefixLen > 32) {
+        throw std::invalid_argument("IPv4Packet::prefixLength - prefix tidak valid: '" +
+                                    cidrAddress + "'");
+    }
+    return prefixLen;
 }
 
 std::uint32_t IPv4Packet::prefixMask(int prefixLen) {
