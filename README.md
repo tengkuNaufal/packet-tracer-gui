@@ -60,7 +60,7 @@ make all
 
 `save` dan `load` memakai `topology.json` sebagai default jika nama file tidak diberikan.
 
-## Topologi Demo
+## Topologi Uji
 
 | File | Fokus |
 |------|-------|
@@ -77,7 +77,7 @@ Load topologi dari CLI:
 Magi> load topologies/topology_m4.json
 ```
 
-## Skenario Demo Cepat
+## Skenario Uji
 
 ### Milestone 1: L2, ARP, VLAN
 
@@ -145,7 +145,7 @@ Magi> PC1 http_get http://www.magi.com/index.html
 Magi> WEB http_server stop
 ```
 
-HTTP server menyajikan file statis dari `topologies/web_root`. File demo default adalah `topologies/web_root/index.html`.
+HTTP server menyajikan file statis dari `topologies/web_root`. File default adalah `topologies/web_root/index.html`.
 
 ### Bonus Milestone 5
 
@@ -251,7 +251,7 @@ Catatan `visualize`: install Graphviz lalu pastikan `dot -V` bisa dijalankan dar
 
 | Anggota | NIM | Kontribusi Utama |
 |---------|-----|------------------|
-| Tengku Naufal Saqib | 13524012 | CLI, integrasi command, load/save topologi, skenario demo, command L3/L4 |
+| Tengku Naufal Saqib | 13524012 | CLI, integrasi command, load/save topologi, skenario uji, command L3/L4 |
 | Yusuf Faishal Listyardi | 13524014 | `Interface`, `Link`, `Host`, ARP, ICMP echo/traceroute, demux TCP/UDP di host |
 | A. Fawwaz Azam Wicaksono | 13524070 | `Node`, `Switch`, VLAN, MAC table, `Router`, routing table, LPM, TCP state machine |
 | Fayyaz Akmal Lauda | 13524076 | `Packet`, Ethernet/ARP/IPv4/ICMP/TCP/UDP serialization, checksum, receive buffer |
