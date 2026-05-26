@@ -74,7 +74,7 @@ ByteBuffer ICMPMessage::toBytes() const {
 
 void ICMPMessage::fromBytes(const ByteBuffer& raw) {
     if (raw.size() < 8) { 
-        throw std::invalid_argument("ICMPMessage::fromBytes — butuh min 8 byte, diterima " + std::to_string(raw.size()) + " byte.");
+        throw std::invalid_argument("ICMPMessage::fromBytes - needs at least 8 bytes, received " + std::to_string(raw.size()) + " bytes.");
     }
 
     messageType    = static_cast<ICMPType>(raw[0]);

@@ -295,12 +295,12 @@ void Switch::handleReceive(Interface* sourceInterface, const ByteBuffer& rawByte
         bool wasKnown = lookupMac(normalizedSrc, vlanId, previous);
         if (!wasKnown) {
             std::cout << "[" << name() << "] Learn MAC " << normalizedSrc
-                      << " pada port " << ingressPort
+                      << " on port " << ingressPort
                       << " (VLAN " << vlanId << ")\n";
         } else if (previous.port != ingressPort) {
             std::cout << "[" << name() << "] Update MAC " << normalizedSrc
-                      << " dari port " << previous.port
-                      << " ke port " << ingressPort
+                      << " from port " << previous.port
+                      << " to port " << ingressPort
                       << " (VLAN " << vlanId << ")\n";
         }
         learnMac(frame.srcMac, ingressPort, vlanId);
@@ -358,8 +358,8 @@ void Switch::handleReceive(Interface* sourceInterface, const ByteBuffer& rawByte
         }
 
         std::cout << "[" << name() << "] Forward unicast VLAN "
-                  << vlanId << " dari port " << ingressPort
-                  << " ke port " << destination.port
+                  << vlanId << " from port " << ingressPort
+                  << " to port " << destination.port
                   << " (dest " << normalizeMac(frame.destMac) << ")\n";
         sendToPort(destination.port);
         return;
@@ -371,8 +371,8 @@ void Switch::handleReceive(Interface* sourceInterface, const ByteBuffer& rawByte
     }
 
     std::cout << "[" << name() << "] Flood frame VLAN " << vlanId
-              << " dari port " << ingressPort
-              << " ke port(s) " << portListToString(targetPorts) << "\n";
+              << " from port " << ingressPort
+              << " to port(s) " << portListToString(targetPorts) << "\n";
 
     for (int port : targetPorts) {
         sendToPort(port);

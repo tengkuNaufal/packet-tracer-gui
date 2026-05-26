@@ -11,8 +11,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <ostream>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -56,11 +60,6 @@ void validateNodeName(const std::string& name) {
         throw std::runtime_error(
             "Node name cannot contain ':' or whitespace: " + name);
     }
-}
-
-int defaultPortFor(const Node* node) {
-    if (node->type() == NodeType::Host) return 1;
-    throw std::runtime_error("Port number required for non-host device: " + node->name());
 }
 
 std::string vlanLabel(int vlanId) {
@@ -158,6 +157,172 @@ std::string formatEndpoint(const Interface* iface) {
     return iface->node()->name() + ":" + std::to_string(iface->portNumber());
 }
 
+std::string dotEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char ch : text) {
+        switch (ch) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': break;
+            default: out += ch; break;
+        }
+    }
+    return out;
+}
+
+std::string dotHtmlEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char ch : text) {
+        switch (ch) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&apos;"; break;
+            default: out += ch; break;
+        }
+    }
+    return out;
+}
+
+std::string dotId(const std::string& name, const std::string& suffix) {
+    std::string id = "node_";
+    for (char ch : name) {
+        if (std::isalnum(static_cast<unsigned char>(ch))) {
+            id.push_back(ch);
+        } else {
+            id.push_back('_');
+        }
+    }
+    id += "_" + suffix;
+    return id;
+}
+
+std::string dotQuoted(const std::string& text) {
+    return "\"" + dotEscape(text) + "\"";
+}
+
+std::string shellQuoted(const std::string& text) {
+    std::string out = "\"";
+    for (char ch : text) {
+        if (ch == '"') {
+            out += "\\\"";
+        } else {
+            out += ch;
+        }
+    }
+    out += '"';
+    return out;
+}
+
+std::string lowercase(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+std::string extensionOf(const std::string& filename) {
+    std::size_t dot = filename.find_last_of('.');
+    if (dot == std::string::npos) return "";
+    return lowercase(filename.substr(dot + 1));
+}
+
+bool graphvizDotAvailable() {
+#ifdef _WIN32
+    return std::system("dot -V >NUL 2>NUL") == 0;
+#else
+    return std::system("dot -V >/dev/null 2>&1") == 0;
+#endif
+}
+
+const char* iconLabel(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "H";
+        case NodeType::Switch:
+            return "SW";
+        case NodeType::Router:
+            return "R";
+    }
+    return "?";
+}
+
+const char* graphvizShape(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "circle";
+        case NodeType::Switch:
+            return "box";
+        case NodeType::Router:
+            return "hexagon";
+    }
+    return "ellipse";
+}
+
+const char* graphvizFill(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "#e8f5e9";
+        case NodeType::Switch:
+            return "#e3f2fd";
+        case NodeType::Router:
+            return "#fff3e0";
+    }
+    return "#f5f5f5";
+}
+
+const char* graphvizStroke(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "#2e7d32";
+        case NodeType::Switch:
+            return "#1565c0";
+        case NodeType::Router:
+            return "#ef6c00";
+    }
+    return "#616161";
+}
+
+const char* graphvizText(NodeType type) {
+    switch (type) {
+        case NodeType::Host:
+            return "#1b5e20";
+        case NodeType::Switch:
+            return "#0d47a1";
+        case NodeType::Router:
+            return "#bf360c";
+    }
+    return "#263238";
+}
+
+const char* graphvizIconStyle(NodeType type) {
+    if (type == NodeType::Switch) {
+        return "rounded,filled";
+    }
+    return "filled";
+}
+
+std::string htmlInfoLabel(const std::vector<std::string>& lines) {
+    std::ostringstream html;
+    html << "<<TABLE BORDER=\"0\" CELLBORDER=\"0\" CELLSPACING=\"0\" CELLPADDING=\"4\">";
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        html << "<TR><TD ALIGN=\"LEFT\">";
+        if (i == 0) {
+            html << "<B>" << dotHtmlEscape(lines[i]) << "</B>";
+        } else {
+            html << "<FONT POINT-SIZE=\"10\">"
+                 << dotHtmlEscape(lines[i])
+                 << "</FONT>";
+        }
+        html << "</TD></TR>";
+    }
+    html << "</TABLE>>";
+    return html.str();
+}
+
 } // namespace
 
 Topology::Topology() = default;
@@ -173,9 +338,11 @@ Node* Topology::createHost(const std::string& name,
         throw std::runtime_error("Node already exists: " + name);
     }
     auto host = std::make_shared<Host>(name, ipAddress, defaultGateway);
+    Host* rawHost = host.get();
     Node* raw = host.get();
     nodes_.emplace(name, std::move(host));
     hostMeta_[name] = HostMetadata{std::move(ipAddress), std::move(defaultGateway)};
+    rawHost->setServiceTickHook([this]() { this->pollAllL7Services(); });
     return raw;
 }
 
@@ -267,6 +434,12 @@ bool Topology::removeNode(const std::string& name) {
     hostMeta_.erase(name);
     switchMeta_.erase(name);
     routerMeta_.erase(name);
+    applications_.erase(
+        std::remove_if(applications_.begin(), applications_.end(),
+            [&name](const ApplicationConfig& app) {
+                return app.hostName == name;
+            }),
+        applications_.end());
     return true;
 }
 
@@ -281,7 +454,7 @@ bool Topology::hasNode(const std::string& name) const {
 
 Link* Topology::link(const std::string& deviceA, int portA,
                      const std::string& deviceB, int portB,
-                     int delayMs) {
+                     int delayMs, std::size_t mtu) {
     Node* a = getNode(deviceA);
     Node* b = getNode(deviceB);
     if (!a) throw std::runtime_error("Unknown device: " + deviceA);
@@ -318,7 +491,7 @@ Link* Topology::link(const std::string& deviceA, int portA,
         throw std::runtime_error(deviceB + ":" + std::to_string(portB) + " is already connected");
     }
 
-    auto linkPtr = std::make_unique<Link>(ifaceA, ifaceB, delayMs);
+    auto linkPtr = std::make_unique<Link>(ifaceA, ifaceB, delayMs, mtu);
     Link* raw = linkPtr.get();
     links_.push_back(std::move(linkPtr));
     return raw;
@@ -326,16 +499,55 @@ Link* Topology::link(const std::string& deviceA, int portA,
 
 Link* Topology::link(const std::string& endpointA,
                      const std::string& endpointB,
-                     int delayMs) {
+                     int delayMs, std::size_t mtu) {
     EndpointSpec a = parseEndpointSpec(endpointA);
     EndpointSpec b = parseEndpointSpec(endpointB);
     Node* nodeA = getNode(a.name);
     Node* nodeB = getNode(b.name);
     if (!nodeA) throw std::runtime_error("Unknown device: " + a.name);
     if (!nodeB) throw std::runtime_error("Unknown device: " + b.name);
-    int portA = (a.port < 0) ? defaultPortFor(nodeA) : a.port;
-    int portB = (b.port < 0) ? defaultPortFor(nodeB) : b.port;
-    return link(a.name, portA, b.name, portB, delayMs);
+
+    auto isReserved = [](int port, const std::vector<int>& reserved) {
+        return std::find(reserved.begin(), reserved.end(), port) != reserved.end();
+    };
+
+    auto firstAvailablePort = [this, &isReserved](Node* node,
+                                                  const std::vector<int>& reserved) -> int {
+        if (node->type() == NodeType::Host) {
+            if (isReserved(1, reserved)) {
+                throw std::runtime_error(node->name() + ": no available host interface");
+            }
+            return 1;
+        }
+
+        if (node->type() == NodeType::Switch) {
+            const auto* meta = switchMeta(node->name());
+            int maxPorts = meta ? meta->numPorts : 24;
+            for (int port = 1; port <= maxPorts; ++port) {
+                if (isReserved(port, reserved)) continue;
+                Interface* iface = node->getInterface(port);
+                if (!iface || !iface->isConnected()) return port;
+            }
+            throw std::runtime_error(node->name() + ": no available switch port");
+        }
+
+        for (int port = 1; port <= 1024; ++port) {
+            if (isReserved(port, reserved)) continue;
+            Interface* iface = node->getInterface(port);
+            if (!iface || !iface->isConnected()) return port;
+        }
+        throw std::runtime_error(node->name() + ": no available router interface");
+    };
+
+    std::vector<int> reservedForA;
+    if (nodeA == nodeB && b.port > 0) reservedForA.push_back(b.port);
+    int portA = (a.port < 0) ? firstAvailablePort(nodeA, reservedForA) : a.port;
+
+    std::vector<int> reservedForB;
+    if (nodeA == nodeB) reservedForB.push_back(portA);
+    int portB = (b.port < 0) ? firstAvailablePort(nodeB, reservedForB) : b.port;
+
+    return link(a.name, portA, b.name, portB, delayMs, mtu);
 }
 
 bool Topology::unlink(const std::string& deviceA, int portA,
@@ -354,6 +566,15 @@ bool Topology::unlink(const std::string& deviceA, int portA,
         });
     if (it == links_.end()) return false;
 
+    auto purgeRouterRipRoutes = [](Interface* iface) {
+        if (!iface || !iface->node()) return;
+        if (iface->node()->type() != NodeType::Router) return;
+        auto* router = static_cast<Router*>(iface->node());
+        router->purgeRipRoutesForInterface(iface->portNumber());
+    };
+    purgeRouterRipRoutes(ifaceA);
+    purgeRouterRipRoutes(ifaceB);
+
     (*it)->disconnect();
     links_.erase(it);
     return true;
@@ -365,8 +586,28 @@ bool Topology::unlink(const std::string& endpointA, const std::string& endpointB
     Node* nodeA = getNode(a.name);
     Node* nodeB = getNode(b.name);
     if (!nodeA || !nodeB) return false;
-    int portA = (a.port < 0) ? defaultPortFor(nodeA) : a.port;
-    int portB = (b.port < 0) ? defaultPortFor(nodeB) : b.port;
+
+    auto findConnectedImplicitPort = [this](Node* node, Node* peer) -> int {
+        if (node->type() == NodeType::Host) return 1;
+
+        int upperBound = 1024;
+        if (node->type() == NodeType::Switch) {
+            const auto* meta = switchMeta(node->name());
+            upperBound = meta ? meta->numPorts : 24;
+        }
+
+        for (int port = 1; port <= upperBound; ++port) {
+            Interface* iface = node->getInterface(port);
+            if (!iface || !iface->isConnected() || !iface->link()) continue;
+            Interface* other = iface->link()->oppositeOf(iface);
+            if (other && other->node() == peer) return port;
+        }
+        return -1;
+    };
+
+    int portA = (a.port < 0) ? findConnectedImplicitPort(nodeA, nodeB) : a.port;
+    int portB = (b.port < 0) ? findConnectedImplicitPort(nodeB, nodeA) : b.port;
+    if (portA < 0 || portB < 0) return false;
     return unlink(a.name, portA, b.name, portB);
 }
 
@@ -649,7 +890,8 @@ void Topology::print(std::ostream& out) const {
         if (!a || !b) continue;
         out << "    - " << formatEndpoint(a)
             << " <-> " << formatEndpoint(b)
-            << "  delay=" << l->delayMs() << "ms\n";
+            << "  delay=" << l->delayMs() << "ms"
+            << "  mtu=" << l->mtu() << "B\n";
     }
 
     if (!applications_.empty()) {
@@ -660,6 +902,170 @@ void Topology::print(std::ostream& out) const {
                 << ":" << app.port << '\n';
         }
     }
+}
+
+void Topology::exportVisualization(const std::string& filename) const {
+    std::string extension = extensionOf(filename);
+    if (extension != "svg" && extension != "png") {
+        throw std::runtime_error(
+            "Unsupported visualization format: expected .svg or .png");
+    }
+    if (!graphvizDotAvailable()) {
+        throw std::runtime_error(
+            "Graphviz 'dot' is required for visualize. Install Graphviz and "
+            "make sure 'dot' is available in PATH.");
+    }
+
+    const std::string dotFilename = filename + ".dot.tmp";
+    std::ofstream out(dotFilename);
+    if (!out.is_open()) {
+        throw std::runtime_error("Cannot write Graphviz DOT file: " + dotFilename);
+    }
+
+    auto allNodes = hosts();
+    auto switchList = switches();
+    auto routerList = routers();
+    allNodes.insert(allNodes.end(), switchList.begin(), switchList.end());
+    allNodes.insert(allNodes.end(), routerList.begin(), routerList.end());
+
+    auto infoLinesFor = [&](const Node* node) {
+        std::vector<std::string> lines;
+        lines.push_back(node->name());
+
+        if (node->type() == NodeType::Host) {
+            const auto* meta = hostMeta(node->name());
+            if (meta && !meta->ipAddress.empty()) {
+                lines.push_back("IP " + meta->ipAddress);
+            }
+            if (meta && !meta->defaultGateway.empty()) {
+                lines.push_back("GW " + meta->defaultGateway);
+            }
+            if (Interface* iface = node->getInterface(1)) {
+                lines.push_back("MAC " + iface->macAddress());
+            }
+            return lines;
+        }
+
+        if (node->type() == NodeType::Switch) {
+            const auto* meta = switchMeta(node->name());
+            int numPorts = meta ? meta->numPorts : 0;
+            lines.push_back("Ports " + std::to_string(numPorts));
+
+            int shown = 0;
+            for (int port = 1; port <= numPorts; ++port) {
+                Interface* iface = node->getInterface(port);
+                if (iface == nullptr || !iface->isConnected()) continue;
+                lines.push_back("p" + std::to_string(port) + " " +
+                                iface->macAddress());
+                ++shown;
+                if (shown == 3) break;
+            }
+            if (shown == 3) {
+                lines.push_back("...");
+            }
+            return lines;
+        }
+
+        const auto* meta = routerMeta(node->name());
+        if (meta) {
+            for (const auto& cfg : meta->interfaces) {
+                lines.push_back("p" + std::to_string(cfg.port) +
+                                " " + cfg.ipAddress +
+                                " VLAN " + vlanLabel(cfg.vlanId));
+            }
+            lines.push_back("Routes " +
+                            std::to_string(meta->routingTable.size()));
+        }
+        return lines;
+    };
+
+    out << "graph MagiTopology {\n";
+    out << "  graph [\n";
+    out << "    bgcolor=\"#fafafa\",\n";
+    out << "    label=\"Magi Topology\\n" << allNodes.size()
+        << " node(s), " << links_.size() << " link(s)\",\n";
+    out << "    labelloc=t,\n";
+    out << "    fontname=\"Arial Bold\",\n";
+    out << "    fontsize=24,\n";
+    out << "    fontcolor=\"#263238\",\n";
+    out << "    overlap=false,\n";
+    out << "    splines=true,\n";
+    out << "    sep=\"+34\",\n";
+    out << "    pad=0.45,\n";
+    out << "    nodesep=0.9,\n";
+    out << "    ranksep=1.15,\n";
+    out << "    outputorder=edgesfirst\n";
+    out << "  ];\n";
+    out << "  node [fontname=\"Arial\", margin=0.06];\n";
+    out << "  edge [fontname=\"Arial\", fontsize=10, color=\"#78909c\", "
+        << "fontcolor=\"#37474f\", penwidth=1.7];\n\n";
+
+    for (const Node* node : allNodes) {
+        NodeType type = node->type();
+        std::string iconId = dotId(node->name(), "icon");
+        std::string infoId = dotId(node->name(), "info");
+
+        out << "  " << dotQuoted(iconId) << " ["
+            << "shape=" << graphvizShape(type)
+            << ", label=" << dotQuoted(iconLabel(type))
+            << ", width=0.82, height=0.82, fixedsize=true"
+            << ", fontsize=22, fontname=\"Arial Bold\""
+            << ", fontcolor=\"" << graphvizText(type) << "\""
+            << ", fillcolor=\"" << graphvizFill(type) << "\""
+            << ", color=\"" << graphvizStroke(type) << "\""
+            << ", penwidth=2.2, style=\"" << graphvizIconStyle(type) << "\""
+            << ", tooltip=" << dotQuoted(node->name())
+            << "];\n";
+
+        out << "  " << dotQuoted(infoId) << " ["
+            << "shape=box, style=\"rounded,filled\""
+            << ", fillcolor=\"#ffffff\", color=\"#cfd8dc\""
+            << ", penwidth=1.1, margin=\"0.08,0.05\""
+            << ", label=" << htmlInfoLabel(infoLinesFor(node))
+            << "];\n";
+
+        out << "  " << dotQuoted(iconId) << " -- " << dotQuoted(infoId)
+            << " [style=invis, weight=30, len=0.35];\n\n";
+    }
+
+    for (const auto& link : links_) {
+        Interface* a = link->interfaceA();
+        Interface* b = link->interfaceB();
+        if (!a || !b) continue;
+
+        std::string aIcon = dotId(a->node()->name(), "icon");
+        std::string bIcon = dotId(b->node()->name(), "icon");
+        std::string endpointA = formatEndpoint(a);
+        std::string endpointB = formatEndpoint(b);
+
+        out << "  " << dotQuoted(aIcon) << " -- " << dotQuoted(bIcon)
+            << " [label=<"
+            << dotHtmlEscape(endpointA)
+            << " &lt;-&gt; "
+            << dotHtmlEscape(endpointB)
+            << "<BR/><FONT POINT-SIZE=\"9\">delay="
+            << link->delayMs()
+            << "ms, MTU "
+            << link->mtu()
+            << "B</FONT>>"
+            << ", tooltip=" << dotQuoted(endpointA + " <-> " + endpointB)
+            << ", len=1.8];\n";
+    }
+
+    out << "}\n";
+    out.close();
+
+    std::string command = "dot -Kneato -T" + extension + " " +
+                          shellQuoted(dotFilename) + " -o " +
+                          shellQuoted(filename);
+    int status = std::system(command.c_str());
+    if (status != 0) {
+        throw std::runtime_error(
+            "Graphviz 'dot' is required for visualize. Install Graphviz and "
+            "make sure 'dot' is available in PATH.");
+    }
+
+    std::remove(dotFilename.c_str());
 }
 
 void Topology::save(const std::string& filename) const {
@@ -745,6 +1151,7 @@ void Topology::save(const std::string& filename) const {
         endpoints.push(formatEndpoint(b));
         entry["endpoints"] = std::move(endpoints);
         entry["delay"] = l->delayMs();
+        entry["mtu"] = static_cast<int>(l->mtu());
         linksArr.push(std::move(entry));
     }
     root["links"] = std::move(linksArr);
@@ -833,7 +1240,10 @@ void Topology::applyJson(const json::Value& root) {
                 throw std::runtime_error("Each link entry must contain exactly 2 endpoints");
             }
             int delay = l.contains("delay") ? l.at("delay").asInt() : 0;
-            link(endpoints[0].asString(), endpoints[1].asString(), delay);
+            std::size_t mtu = l.contains("mtu")
+                ? static_cast<std::size_t>(l.at("mtu").asInt())
+                : 1500;
+            link(endpoints[0].asString(), endpoints[1].asString(), delay, mtu);
         }
     }
 
@@ -864,6 +1274,43 @@ void Topology::load(const std::string& filename) {
     routerMeta_ = std::move(staging.routerMeta_);
     links_     = std::move(staging.links_);
     applications_ = std::move(staging.applications_);
+    installServiceTickHooks();
+}
+
+void Topology::pollAllL7Services(int iterations) {
+    if (iterations <= 0) iterations = 1;
+
+    for (int i = 0; i < iterations; ++i) {
+        std::size_t totalHandled = 0;
+        for (const auto& entry : nodes_) {
+            auto* host = dynamic_cast<Host*>(entry.second.get());
+            if (host == nullptr) continue;
+
+            if (host->dhcpServerRunning()) {
+                totalHandled += host->dhcpServerPoll(16);
+            }
+            if (host->dnsServerRunning()) {
+                totalHandled += host->dnsServerPoll(16);
+            }
+            if (host->httpServerRunning()) {
+                totalHandled += host->httpServerPoll(16);
+            }
+            totalHandled += host->dhcpClientPoll(16);
+        }
+        if (totalHandled == 0) {
+            break;
+        }
+    }
+}
+
+void Topology::installServiceTickHooks() {
+    auto hook = [this]() { this->pollAllL7Services(); };
+    for (const auto& entry : nodes_) {
+        auto* host = dynamic_cast<Host*>(entry.second.get());
+        if (host != nullptr) {
+            host->setServiceTickHook(hook);
+        }
+    }
 }
 
 } // namespace magi
