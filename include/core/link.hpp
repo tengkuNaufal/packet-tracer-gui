@@ -15,6 +15,7 @@ public:
     Interface* interfaceA() const;
     Interface* interfaceB() const;
     int delayMs() const;
+    void setDelayMs(int delayMs);
     std::size_t mtu() const;
     void setMtu(std::size_t mtu);
 

@@ -141,6 +141,8 @@ public:
     void dhcpServerStop();
     bool dhcpServerRunning() const;
     std::size_t dhcpServerPoll(std::size_t maxDatagrams = 16);
+    DHCPServer* dhcpServer();
+    const DHCPServer* dhcpServer() const;
 
     void dnsServerStart(const std::string& listenIpAddress = "0.0.0.0",
                         std::uint16_t port = 53);

@@ -40,6 +40,7 @@ private:
     void cmdShow(const Tokens& tokens);
     void cmdVisualize(const Tokens& tokens);
     void cmdClear();
+    void cmdReset();
     void cmdVersion();
 
     void cmdDeviceAction(const Tokens& tokens);

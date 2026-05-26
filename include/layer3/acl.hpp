@@ -2,6 +2,7 @@
 
 #include "layer3/ipv4.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <iosfwd>
 #include <string>
@@ -31,6 +32,7 @@ struct ACLPacketInfo {
 class AccessControlList {
 public:
     void addRule(ACLRule rule);
+    bool removeRule(std::size_t index);
     void clear();
     bool permits(const ACLPacketInfo& packet) const;
     const std::vector<ACLRule>& rules() const;

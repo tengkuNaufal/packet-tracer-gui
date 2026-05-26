@@ -83,6 +83,52 @@ const std::string& Host::defaultGateway() const {
 }
 
 void Host::setIpAddress(std::string ipAddress) {
+    if (!ipAddress.empty() && ipAddress != "0.0.0.0/0" && ipAddress != "0.0.0.0") {
+        std::string bareIp = IPv4Packet::stripCidr(ipAddress);
+        std::istringstream ss(bareIp);
+        std::string octet;
+        int count = 0;
+        while (std::getline(ss, octet, '.')) {
+            if (octet.empty()) {
+                throw std::invalid_argument("Invalid IP: empty octet in '" + ipAddress + "'");
+            }
+            for (char c : octet) {
+                if (c < '0' || c > '9') {
+                    throw std::invalid_argument(
+                        "Invalid IP: non-numeric octet in '" + ipAddress + "'");
+                }
+            }
+            int value = std::stoi(octet);
+            if (value < 0 || value > 255) {
+                throw std::invalid_argument(
+                    "Invalid IP: octet out of range in '" + ipAddress + "'");
+            }
+            ++count;
+        }
+        if (count != 4) {
+            throw std::invalid_argument(
+                "Invalid IP: expected 4 octets in '" + ipAddress + "'");
+        }
+        auto slash = ipAddress.find('/');
+        if (slash != std::string::npos) {
+            std::string p = ipAddress.substr(slash + 1);
+            if (p.empty()) {
+                throw std::invalid_argument(
+                    "Invalid CIDR: empty prefix in '" + ipAddress + "'");
+            }
+            for (char c : p) {
+                if (c < '0' || c > '9') {
+                    throw std::invalid_argument(
+                        "Invalid CIDR: non-numeric prefix in '" + ipAddress + "'");
+                }
+            }
+            int prefix = std::stoi(p);
+            if (prefix < 0 || prefix > 32) {
+                throw std::invalid_argument(
+                    "Invalid CIDR: prefix must be 0..32 in '" + ipAddress + "'");
+            }
+        }
+    }
     ipAddress_ = std::move(ipAddress);
 }
 
@@ -1186,6 +1232,14 @@ std::size_t Host::dhcpServerPoll(std::size_t maxDatagrams) {
         return 0;
     }
     return dhcpServer_->poll(maxDatagrams);
+}
+
+DHCPServer* Host::dhcpServer() {
+    return dhcpServer_.get();
+}
+
+const DHCPServer* Host::dhcpServer() const {
+    return dhcpServer_.get();
 }
 
 void Host::dnsServerStart(const std::string& listenIpAddress, std::uint16_t port) {

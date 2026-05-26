@@ -2,6 +2,7 @@
 
 #include "layer3/ipv4.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <iosfwd>
 #include <optional>
@@ -33,6 +34,9 @@ public:
                            const std::string& publicIp);
 
     bool translateInbound(IPv4Packet& packet, int ingressPort);
+
+    void clearTranslations();
+    std::size_t translationCount() const;
 
     void print(std::ostream& out) const;
 

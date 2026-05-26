@@ -155,6 +155,10 @@ std::optional<DHCPLease> DHCPServer::leaseForIp(const std::string& ipAddress) co
     return std::nullopt;
 }
 
+const std::unordered_map<std::string, DHCPLease>& DHCPServer::allLeases() const {
+    return leasesByMac_;
+}
+
 void DHCPServer::handleMessage(const DHCPMessage& message,
                                const MagiSocketAddress& sourceAddress) {
     if (!running_ || !listener_.has_value()) {

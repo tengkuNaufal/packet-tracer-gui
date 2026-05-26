@@ -41,6 +41,7 @@ public:
     const DHCPPoolConfig& poolConfig() const;
     std::optional<DHCPLease> leaseForMac(const std::string& macAddress) const;
     std::optional<DHCPLease> leaseForIp(const std::string& ipAddress) const;
+    const std::unordered_map<std::string, DHCPLease>& allLeases() const;
 
     void handleMessage(const DHCPMessage& message,
                        const MagiSocketAddress& sourceAddress);
