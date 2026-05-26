@@ -180,11 +180,11 @@ void Host::flushQueue(const std::string& targetIp) {
         return;
     }
 
-    std::cout << "[" << name() << "] Lepas " << found->second.size()
-              << " paket dari antrean untuk " << nextHopIp << "\n";
+    std::cout << "[" << name() << "] Release " << found->second.size()
+              << " queued packet(s) for " << nextHopIp << "\n";
 
     for (const ByteBuffer& packet : found->second) {
-        std::cout << "[" << name() << "] Kirim Ethernet Frame unicast ke "
+        std::cout << "[" << name() << "] Send Ethernet unicast frame to "
                   << dstMac << "\n";
         sendEthernetFrame(dstMac, kEtherTypeIPv4, packet);
     }
@@ -208,7 +208,7 @@ void Host::sendArpRequest(const std::string& targetIp) {
 void Host::sendLayer3Packet(const std::string& targetIp, const ByteBuffer& l3Bytes) {
     if (isLimitedBroadcastIp(targetIp)) {
         std::cout << "[" << name()
-                  << "] Kirim IPv4 limited broadcast via Ethernet broadcast"
+                  << "] Send IPv4 limited broadcast via Ethernet broadcast"
                   << " (" << l3Bytes.size() << " byte)\n";
         sendEthernetFrame(kBroadcastMac, kEtherTypeIPv4, l3Bytes);
         return;
@@ -218,8 +218,8 @@ void Host::sendLayer3Packet(const std::string& targetIp, const ByteBuffer& l3Byt
     std::string dstMac = lookupArp(nextHopIp);
 
     if (dstMac.empty()) {
-        std::cout << "[" << name() << "] ARP cache miss untuk " << nextHopIp << "\n";
-        std::cout << "[" << name() << "] Queue IP packet untuk " << nextHopIp
+        std::cout << "[" << name() << "] ARP cache miss for " << nextHopIp << "\n";
+        std::cout << "[" << name() << "] Queue IP packet for " << nextHopIp
                   << " (" << l3Bytes.size() << " byte)\n";
         queuePacket(nextHopIp, l3Bytes);
         sendArpRequest(nextHopIp);
@@ -228,7 +228,7 @@ void Host::sendLayer3Packet(const std::string& targetIp, const ByteBuffer& l3Byt
 
     std::cout << "[" << name() << "] ARP cache hit: " << nextHopIp
               << " -> " << dstMac << "\n";
-    std::cout << "[" << name() << "] Kirim Ethernet Frame unicast ke "
+    std::cout << "[" << name() << "] Send Ethernet unicast frame to "
               << dstMac << "\n";
     sendEthernetFrame(dstMac, kEtherTypeIPv4, l3Bytes);
 }
@@ -252,7 +252,7 @@ void Host::sendIcmpEchoRequest(const std::string& targetIp,
                       icmp.toBytes(),
                       ttl);
 
-    std::cout << "[" << name() << "] Kirim ICMP Echo Request ke "
+    std::cout << "[" << name() << "] Send ICMP Echo Request to "
               << cleanTargetIp << " TTL=" << static_cast<int>(ttl)
               << " seq=" << sequenceNumber << "\n";
 
@@ -266,14 +266,14 @@ void Host::sendIcmpEchoRequest(const std::string& targetIp,
 
 bool Host::udpListen(std::uint16_t port) {
     if (!isValidPort(port)) {
-        std::cout << "[" << name() << ":UDP] listen gagal: port tidak valid\n";
+        std::cout << "[" << name() << ":UDP] listen failed: invalid port\n";
         return false;
     }
 
     auto found = udpSockets_.find(port);
     if (found != udpSockets_.end() && found->second.listener) {
         std::cout << "[" << name() << ":UDP] port " << port
-                  << " sudah listening\n";
+                  << " is already listening\n";
         return false;
     }
 
@@ -316,7 +316,7 @@ std::uint16_t Host::udpSend(const std::string& destinationIp,
                       datagram.toBytes(),
                       64);
 
-    std::cout << "[" << name() << ":UDP] Kirim datagram "
+    std::cout << "[" << name() << ":UDP] Send datagram "
               << sourceIp << ":" << sourcePort
               << " -> " << cleanDestinationIp << ":" << destinationPort
               << " bytes=" << datagram.payload.size() << "\n";
@@ -355,7 +355,7 @@ bool Host::tcpListen(const std::string& localIp, std::uint16_t port) {
     cleanupClosedTcpSockets();
 
     if (!isValidPort(port)) {
-        std::cout << "[" << name() << ":TCP] listen gagal: port tidak valid\n";
+        std::cout << "[" << name() << ":TCP] listen failed: invalid port\n";
         return false;
     }
 
@@ -364,8 +364,8 @@ bool Host::tcpListen(const std::string& localIp, std::uint16_t port) {
         cleanLocalIp = "0.0.0.0";
     }
     if (cleanLocalIp != "0.0.0.0" && cleanLocalIp != getIP()) {
-        std::cout << "[" << name() << ":TCP] listen gagal: IP "
-                  << cleanLocalIp << " bukan milik host ini\n";
+        std::cout << "[" << name() << ":TCP] listen failed: IP "
+                  << cleanLocalIp << " does not belong to this host\n";
         return false;
     }
 
@@ -380,7 +380,7 @@ bool Host::tcpListen(const std::string& localIp, std::uint16_t port) {
     for (const auto& item : tcpSockets_) {
         if (conflictsWithLocalBind(item.second)) {
             std::cout << "[" << name() << ":TCP] port " << port
-                      << " sudah listening\n";
+                      << " is already listening\n";
             return false;
         }
     }
@@ -388,7 +388,7 @@ bool Host::tcpListen(const std::string& localIp, std::uint16_t port) {
     std::string key = tcpSocketKey(cleanLocalIp, port, "", 0);
     if (tcpSockets_.count(key) > 0) {
         std::cout << "[" << name() << ":TCP] port " << port
-                  << " sudah listening\n";
+                  << " is already listening\n";
         return false;
     }
 
@@ -451,15 +451,15 @@ bool Host::tcpConnect(const std::string& destinationIp, std::uint16_t destinatio
         throw std::runtime_error("Host " + name() + " has no IP address");
     }
     if (!isValidPort(destinationPort)) {
-        std::cout << "[" << name() << ":TCP] connect gagal: port tujuan tidak valid\n";
+        std::cout << "[" << name() << ":TCP] connect failed: invalid destination port\n";
         return false;
     }
 
     std::string cleanDestinationIp = IPv4Packet::stripCidr(destinationIp);
     if (findTcpConnection(cleanDestinationIp, destinationPort) != nullptr) {
-        std::cout << "[" << name() << ":TCP] koneksi ke "
+        std::cout << "[" << name() << ":TCP] connection to "
                   << cleanDestinationIp << ":" << destinationPort
-                  << " sudah ada\n";
+                  << " already exists\n";
         return false;
     }
 
@@ -485,7 +485,7 @@ bool Host::tcpConnect(const std::string& destinationIp, std::uint16_t destinatio
     rawSocket->connect(remote.ipAddress, remote.port);
     bool established = rawSocket->isEstablished();
     if (!established) {
-        std::cout << "[" << name() << ":TCP] connect belum ESTABLISHED ke "
+        std::cout << "[" << name() << ":TCP] connection is not ESTABLISHED to "
                   << remote.ipAddress << ":" << remote.port << "\n";
     }
     return established;
@@ -499,7 +499,7 @@ bool Host::tcpSend(const std::string& destinationIp,
     TcpSocketEntry* entry = findTcpConnection(IPv4Packet::stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
-        std::cout << "[" << name() << ":TCP] send gagal: socket tidak ditemukan\n";
+        std::cout << "[" << name() << ":TCP] send failed: socket not found\n";
         return false;
     }
 
@@ -515,7 +515,7 @@ bool Host::tcpSendOutOfOrder(const std::string& destinationIp,
     TcpSocketEntry* entry = findTcpConnection(IPv4Packet::stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
-        std::cout << "[" << name() << ":TCP] send_ooo gagal: socket tidak ditemukan\n";
+        std::cout << "[" << name() << ":TCP] send_ooo failed: socket not found\n";
         return false;
     }
 
@@ -531,7 +531,7 @@ ByteBuffer Host::tcpRead(const std::string& destinationIp,
     TcpSocketEntry* entry = findTcpConnection(IPv4Packet::stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
-        std::cout << "[" << name() << ":TCP] read gagal: socket tidak ditemukan\n";
+        std::cout << "[" << name() << ":TCP] read failed: socket not found\n";
         return {};
     }
 
@@ -544,7 +544,7 @@ bool Host::tcpClose(const std::string& destinationIp, std::uint16_t destinationP
     TcpSocketEntry* entry = findTcpConnection(IPv4Packet::stripCidr(destinationIp),
                                               destinationPort);
     if (entry == nullptr || entry->socket == nullptr) {
-        std::cout << "[" << name() << ":TCP] close gagal: socket tidak ditemukan\n";
+        std::cout << "[" << name() << ":TCP] close failed: socket not found\n";
         return false;
     }
 
@@ -655,7 +655,7 @@ void Host::handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes)
     }
 
     if (frame.etherType == kEtherTypeIPv4) {
-        std::cout << "[" << name() << "] Terima IPv4 frame dari "
+        std::cout << "[" << name() << "] Receive IPv4 frame from "
                   << frame.srcMac << " (" << frame.payload.size()
                   << " byte payload)\n";
         handleIPv4(frame.payload);
@@ -677,11 +677,11 @@ void Host::handleARP(const ByteBuffer& payload) {
     }
 
     if (packet.isRequest()) {
-        std::cout << "[" << name() << "] Receive ARP Request dari "
+        std::cout << "[" << name() << "] Receive ARP Request from "
                   << packet.senderIp << " (" << packet.senderMac << ")"
-                  << " untuk " << packet.targetIp << "\n";
+                  << " for " << packet.targetIp << "\n";
     } else if (packet.isReply()) {
-        std::cout << "[" << name() << "] Receive ARP Reply dari "
+        std::cout << "[" << name() << "] Receive ARP Reply from "
                   << packet.senderIp << " (" << packet.senderMac << ")\n";
     }
 
@@ -697,7 +697,7 @@ void Host::handleARP(const ByteBuffer& payload) {
                         packet.senderMac,
                         packet.senderIp);
 
-        std::cout << "[" << name() << "] Kirim ARP Reply ke "
+        std::cout << "[" << name() << "] Send ARP Reply to "
                   << packet.senderIp << " (" << packet.senderMac << ")\n";
         sendEthernetFrame(packet.senderMac, kEtherTypeARP, reply.toBytes());
         return;
@@ -719,7 +719,7 @@ void Host::handleIPv4(const ByteBuffer& payload) {
               << " TTL=" << static_cast<int>(packet.ttl) << "\n";
 
     if (!packet.hasValidChecksum()) {
-        std::cout << "[" << name() << "] Drop IPv4: checksum tidak valid\n";
+        std::cout << "[" << name() << "] Drop IPv4: invalid checksum\n";
         return;
     }
 
@@ -733,7 +733,7 @@ void Host::handleIPv4(const ByteBuffer& payload) {
     std::string cleanDestinationIp = IPv4Packet::stripCidr(packet.destinationIp);
     if (cleanDestinationIp != getIP() && !isLimitedBroadcastIp(cleanDestinationIp)) {
         std::cout << "[" << name() << "] Drop IPv4: destination "
-                  << packet.destinationIp << " bukan IP host ini\n";
+                  << packet.destinationIp << " is not this host's IP\n";
         return;
     }
 
@@ -754,7 +754,7 @@ void Host::handleIPv4(const ByteBuffer& payload) {
 
     std::cout << "[" << name() << "] Drop IPv4: protocol "
               << static_cast<int>(packet.protocol)
-              << " belum didukung host\n";
+              << " is not supported by host\n";
 }
 
 void Host::handleICMP(const IPv4Packet& packet) {
@@ -768,13 +768,13 @@ void Host::handleICMP(const IPv4Packet& packet) {
     }
 
     if (!icmp.hasValidChecksum()) {
-        std::cout << "[" << name() << "] Drop ICMP: checksum tidak valid\n";
+        std::cout << "[" << name() << "] Drop ICMP: invalid checksum\n";
         return;
     }
 
     if (icmp.isEchoRequest()) {
-        std::cout << "[" << name() << "] ICMP Echo Request diterima dari "
-                  << packet.sourceIp << ", kirim Echo Reply\n";
+        std::cout << "[" << name() << "] ICMP Echo Request received from "
+                  << packet.sourceIp << ", send Echo Reply\n";
 
         ICMPMessage reply = ICMPMessage::echoReply(icmp);
         IPv4Packet ipReply(getIP(),
@@ -798,7 +798,7 @@ void Host::handleICMP(const IPv4Packet& packet) {
         observation.message = "Reply from " + observation.sourceIp;
         recordIcmpObservation(std::move(observation));
 
-        std::cout << "[" << name() << "] ICMP Echo Reply diterima dari "
+        std::cout << "[" << name() << "] ICMP Echo Reply received from "
                   << packet.sourceIp << " seq=" << icmp.sequenceNumber
                   << "\n";
         return;
@@ -828,7 +828,7 @@ void Host::handleICMP(const IPv4Packet& packet) {
 
     std::cout << "[" << name() << "] Drop ICMP: type "
               << static_cast<int>(icmp.messageType)
-              << " belum didukung\n";
+              << " is not supported\n";
 }
 
 void Host::handleUDP(const IPv4Packet& packet) {
@@ -843,13 +843,13 @@ void Host::handleUDP(const IPv4Packet& packet) {
 
     if (datagram.length != datagram.datagramLengthBytes()) {
         std::cout << "[" << name() << ":UDP] drop datagram: length field "
-                  << datagram.length << " tidak cocok dengan ukuran "
+                  << datagram.length << " does not match size "
                   << datagram.datagramLengthBytes() << "\n";
         return;
     }
 
     if (!datagram.hasValidChecksum(packet.sourceIp, packet.destinationIp)) {
-        std::cout << "[" << name() << ":UDP] drop datagram: checksum tidak valid\n";
+        std::cout << "[" << name() << ":UDP] drop datagram: invalid checksum\n";
         return;
     }
 
@@ -863,7 +863,7 @@ void Host::handleUDP(const IPv4Packet& packet) {
     record.sourceIp = IPv4Packet::stripCidr(packet.sourceIp);
     record.sourcePort = datagram.sourcePort;
     listener->second.receiveBuffer.push_back(std::move(record));
-    std::cout << "[" << name() << ":UDP] Terima datagram "
+    std::cout << "[" << name() << ":UDP] Receive datagram "
               << packet.sourceIp << ":" << datagram.sourcePort
               << " -> " << displayIpOrZero(getIP()) << ":"
               << datagram.destinationPort
@@ -881,7 +881,7 @@ void Host::handleTCP(const IPv4Packet& packet) {
     }
 
     if (!segment.hasValidChecksum(packet.sourceIp, packet.destinationIp)) {
-        std::cout << "[" << name() << ":TCP] drop segment: checksum tidak valid\n";
+        std::cout << "[" << name() << ":TCP] drop segment: invalid checksum\n";
         return;
     }
 
@@ -935,7 +935,7 @@ void Host::handleTCP(const IPv4Packet& packet) {
         return;
     }
 
-    std::cout << "[" << name() << ":TCP] Terima segment "
+    std::cout << "[" << name() << ":TCP] Receive segment "
               << tuple.remote.ipAddress << ":" << tuple.remote.port
               << " -> " << tuple.local.ipAddress << ":" << tuple.local.port
               << " flags=0x" << std::hex << static_cast<int>(segment.flags)
@@ -1068,7 +1068,7 @@ void Host::sendTcpSegment(const TCPSegment& segment,
                           const TCPEndpoint& local,
                           const TCPEndpoint& remote) {
     if (remote.ipAddress.empty() || remote.port == 0) {
-        std::cout << "[" << name() << ":TCP] drop outbound segment: remote endpoint kosong\n";
+        std::cout << "[" << name() << ":TCP] drop outbound segment: remote endpoint is empty\n";
         return;
     }
 
@@ -1083,7 +1083,7 @@ void Host::sendTcpSegment(const TCPSegment& segment,
                       outgoing.toBytes(),
                       64);
 
-    std::cout << "[" << name() << ":TCP] Kirim segment "
+    std::cout << "[" << name() << ":TCP] Send segment "
               << local.ipAddress << ":" << local.port
               << " -> " << remote.ipAddress << ":" << remote.port
               << " flags=0x" << std::hex << static_cast<int>(outgoing.flags)

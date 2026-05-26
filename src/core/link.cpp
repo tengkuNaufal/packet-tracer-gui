@@ -51,7 +51,7 @@ std::size_t Link::mtu() const {
 
 void Link::setMtu(std::size_t mtu) {
     if (mtu < 68) {
-        throw std::invalid_argument("MTU minimum adalah 68 byte (RFC 791)");
+        throw std::invalid_argument("Minimum MTU is 68 bytes (RFC 791)");
     }
     mtu_ = mtu;
 }
@@ -100,7 +100,7 @@ void Link::transmit(const Interface* sender, const ByteBuffer& rawBytes) {
         try {
             frags = IPFragmenter::fragment(ipPkt, mtu_);
         } catch (const std::runtime_error& e) {
-            std::cout << "[Link] Fragmentasi gagal: " << e.what() << "\n";
+            std::cout << "[Link] Fragmentation failed: " << e.what() << "\n";
             receiver->receive(rawBytes);
             return;
         }

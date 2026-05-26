@@ -56,9 +56,9 @@ ByteBuffer TCPSegment::toBytes() const {
 void TCPSegment::fromBytes(const ByteBuffer& raw) {
     if (raw.size() < kTCPMinHeaderBytes) {
         throw std::invalid_argument(
-            "TCPSegment::fromBytes — butuh min " +
-            std::to_string(kTCPMinHeaderBytes) + " byte, diterima " +
-            std::to_string(raw.size()) + " byte.");
+            "TCPSegment::fromBytes - needs at least " +
+            std::to_string(kTCPMinHeaderBytes) + " bytes, received " +
+            std::to_string(raw.size()) + " bytes.");
     }
 
     sourcePort            = readUint16Be(raw, 0);
@@ -76,7 +76,7 @@ void TCPSegment::fromBytes(const ByteBuffer& raw) {
     std::size_t hdrLen = headerLengthBytes();
     if (raw.size() < hdrLen) {
         throw std::invalid_argument(
-            "TCPSegment::fromBytes — frame lebih pendek dari dataOffset.");
+            "TCPSegment::fromBytes - frame is shorter than dataOffset.");
     }
     payload.assign(raw.begin() + hdrLen, raw.end());
 }

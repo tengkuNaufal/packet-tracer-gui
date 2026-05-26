@@ -66,8 +66,8 @@ ByteBuffer EthernetFrame::toBytes() const {
 void EthernetFrame::fromBytes(const ByteBuffer& raw) {
     if (raw.size() < 14) {
         throw std::invalid_argument(
-            "EthernetFrame::fromBytes — frame terlalu pendek. "
-            "Butuh min 14 byte, diterima " + std::to_string(raw.size()) + " byte.");
+            "EthernetFrame::fromBytes - frame is too short. "
+            "Needs at least 14 bytes, received " + std::to_string(raw.size()) + " bytes.");
     }
  
     size_t cur = 0;
@@ -94,8 +94,8 @@ void EthernetFrame::fromBytes(const ByteBuffer& raw) {
     if (nextField == 0x8100) {
         if (raw.size() < cur + 4) {
             throw std::invalid_argument(
-                "EthernetFrame::fromBytes — VLAN tag terdeteksi "
-                "tapi frame terlalu pendek.");
+                "EthernetFrame::fromBytes - VLAN tag detected "
+                "but frame is too short.");
         }
         vlanId   = readUint16Be(raw, cur) & 0x0FFF;
         cur += 2;
