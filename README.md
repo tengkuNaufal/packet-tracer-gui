@@ -23,6 +23,21 @@ Rilis final ini mencakup Milestone 0-4: topologi dinamis, Ethernet/ARP/VLAN, IPv
 - Graphviz `dot` untuk command bonus `visualize`
 - Python 3 + PyQt5 hanya jika ingin menjalankan GUI bonus
 
+Install Graphviz jika ingin memakai fitur visualisasi:
+
+```bash
+# Windows
+winget install Graphviz.Graphviz
+
+# Ubuntu/Debian
+sudo apt install graphviz
+
+# macOS
+brew install graphviz
+```
+
+Pastikan `dot -V` bisa dijalankan dari terminal setelah instalasi. Di Windows, jika `dot` belum dikenali, tambahkan `C:\Program Files\Graphviz\bin` ke `PATH`.
+
 ## Build dan Run
 
 ```bash
@@ -160,7 +175,7 @@ Magi> R1 rip update
 Magi> R1 rip show
 ```
 
-Catatan `visualize`: install Graphviz lalu pastikan `dot -V` bisa dijalankan dari terminal. Di Windows, jika Graphviz sudah terpasang tetapi `dot` belum dikenali, tambahkan `C:\Program Files\Graphviz\bin` ke `PATH`.
+Catatan `visualize`: pastikan Graphviz sudah terpasang dan `dot -V` bisa dijalankan dari terminal.
 
 ## Command Reference
 
