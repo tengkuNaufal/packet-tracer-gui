@@ -612,8 +612,8 @@ void Router::flushQueuedPackets(const std::string& nextHopIp) {
     auto found = arpQueue_.find(ip);
     if (found == arpQueue_.end()) return;
 
-    std::cout << "[" << name() << "] Lepas " << found->second.size()
-              << " paket antrean untuk " << ip << "\n";
+    std::cout << "[" << name() << "] Release " << found->second.size()
+              << " queued packet(s) for " << ip << "\n";
 
     auto queued = std::move(found->second);
     arpQueue_.erase(found);
@@ -626,15 +626,15 @@ void Router::flushQueuedPackets(const std::string& nextHopIp) {
 void Router::sendArpRequest(const std::string& targetIp, int outInterface, int vlanId) {
     Interface* iface = getInterface(outInterface);
     if (iface == nullptr) {
-        std::cout << "[" << name() << "] Tidak bisa ARP: interface "
-                  << outInterface << " tidak ada\n";
+        std::cout << "[" << name() << "] Cannot ARP: interface "
+                  << outInterface << " does not exist\n";
         return;
     }
 
     std::string sourceIp = sourceIpForPort(outInterface, vlanId);
     if (sourceIp.empty()) {
-        std::cout << "[" << name() << "] Tidak bisa ARP: IP source untuk port "
-                  << outInterface << " tidak ditemukan\n";
+        std::cout << "[" << name() << "] Cannot ARP: source IP for port "
+                  << outInterface << " was not found\n";
         return;
     }
 
@@ -666,7 +666,7 @@ void Router::sendLayer3Packet(const std::string& nextHopIp,
     Interface* iface = getInterface(outInterface);
     if (iface == nullptr) {
         std::cout << "[" << name() << "] Drop packet: interface "
-                  << outInterface << " tidak ada\n";
+                  << outInterface << " does not exist\n";
         return;
     }
 
@@ -674,8 +674,8 @@ void Router::sendLayer3Packet(const std::string& nextHopIp,
     std::string dstMac = lookupArp(cleanNextHop);
 
     if (dstMac.empty()) {
-        std::cout << "[" << name() << "] ARP cache miss untuk "
-                  << cleanNextHop << ", paket diantrekan\n";
+        std::cout << "[" << name() << "] ARP cache miss for "
+                  << cleanNextHop << ", packet queued\n";
         queuePacket(cleanNextHop, outInterface, l3Bytes, vlanId);
         sendArpRequest(cleanNextHop, outInterface, vlanId);
         return;
@@ -687,7 +687,7 @@ void Router::sendLayer3Packet(const std::string& nextHopIp,
                         l3Bytes,
                         vlanId);
 
-    std::cout << "[" << name() << "] Forward IPv4 ke next-hop "
+    std::cout << "[" << name() << "] Forward IPv4 to next-hop "
               << cleanNextHop << " (" << dstMac << ") via port "
               << outInterface;
     if (vlanId != EthernetFrame::kNoVlan) std::cout << " VLAN " << vlanId;
@@ -700,7 +700,7 @@ void Router::routePacket(Interface* ingressInterface,
                          IPv4Packet packet,
                          int ingressVlanId) {
     if (!packet.hasValidChecksum()) {
-        std::cout << "[" << name() << "] Drop IPv4: checksum tidak valid\n";
+        std::cout << "[" << name() << "] Drop IPv4: invalid checksum\n";
         return;
     }
 
@@ -708,7 +708,7 @@ void Router::routePacket(Interface* ingressInterface,
 
     if (isLimitedBroadcastIp(packet.destinationIp)) {
         std::cout << "[" << name()
-                  << "] Drop IPv4 limited broadcast: router tidak meneruskan "
+                  << "] Drop IPv4 limited broadcast: router does not forward "
                   << packet.destinationIp << "\n";
         return;
     }
@@ -728,8 +728,8 @@ void Router::routePacket(Interface* ingressInterface,
 
     if (ownsIp(packet.destinationIp)) {
         if (packet.protocol != kIPProtocolICMP) {
-            std::cout << "[" << name() << "] IPv4 untuk router sendiri, protocol "
-                      << static_cast<int>(packet.protocol) << " belum didukung\n";
+            std::cout << "[" << name() << "] IPv4 for router itself, protocol "
+                      << static_cast<int>(packet.protocol) << " is not supported\n";
             return;
         }
 
@@ -737,7 +737,7 @@ void Router::routePacket(Interface* ingressInterface,
         try {
             request.fromBytes(packet.payload);
         } catch (const std::exception& e) {
-            std::cout << "[" << name() << "] Drop ICMP lokal: " << e.what() << "\n";
+            std::cout << "[" << name() << "] Drop local ICMP: " << e.what() << "\n";
             return;
         }
 
@@ -752,7 +752,7 @@ void Router::routePacket(Interface* ingressInterface,
 
         const RoutingTableEntry* route = longestPrefixMatch(packet.sourceIp);
         if (route == nullptr) {
-            std::cout << "[" << name() << "] Tidak ada route balasan ke "
+            std::cout << "[" << name() << "] No return route to "
                       << packet.sourceIp << "\n";
             return;
         }
@@ -765,7 +765,7 @@ void Router::routePacket(Interface* ingressInterface,
     }
 
     if (packet.ttl <= 1) {
-        std::cout << "[" << name() << "] TTL habis untuk packet ke "
+        std::cout << "[" << name() << "] TTL expired for packet to "
                   << packet.destinationIp << "\n";
         sendIcmpTimeExceeded(packet, ingressPort, ingressVlanId);
         return;
@@ -776,7 +776,7 @@ void Router::routePacket(Interface* ingressInterface,
 
     const RoutingTableEntry* route = longestPrefixMatch(packet.destinationIp);
     if (route == nullptr) {
-        std::cout << "[" << name() << "] Destination unreachable: tidak ada route ke "
+        std::cout << "[" << name() << "] Destination unreachable: no route to "
                   << packet.destinationIp << "\n";
         sendIcmpDestinationUnreachable(packet, ingressPort, ingressVlanId);
         return;
@@ -858,7 +858,7 @@ void Router::handleReceive(Interface* sourceInterface, const ByteBuffer& rawByte
     int vlanId = frame.vlanId;
 
     if (!acceptsVlan(ingressPort, vlanId)) {
-        std::cout << "[" << name() << "] Drop frame: VLAN tidak cocok pada port "
+        std::cout << "[" << name() << "] Drop frame: VLAN does not match port "
                   << ingressPort << "\n";
         return;
     }
@@ -897,7 +897,7 @@ void Router::handleARP(Interface* sourceInterface, const ByteBuffer& payload, in
     updateArpCache(packet.senderIp, packet.senderMac, port);
 
     if (packet.isReply()) {
-        std::cout << "[" << name() << "] ARP Reply diterima: "
+        std::cout << "[" << name() << "] ARP Reply received: "
                   << packet.senderIp << " -> " << packet.senderMac << "\n";
         flushQueuedPackets(packet.senderIp);
         return;
@@ -923,8 +923,8 @@ void Router::handleARP(Interface* sourceInterface, const ByteBuffer& payload, in
                         reply.toBytes(),
                         vlanId);
 
-    std::cout << "[" << name() << "] ARP Request untuk IP router "
-              << packet.targetIp << ", kirim ARP Reply\n";
+    std::cout << "[" << name() << "] ARP Request for router IP "
+              << packet.targetIp << ", send ARP Reply\n";
 
     sourceInterface->send(frame.toBytes());
 }
@@ -938,7 +938,7 @@ void Router::handleIPv4(Interface* sourceInterface, const ByteBuffer& payload, i
         return;
     }
 
-    std::cout << "[" << name() << "] Terima IPv4 "
+    std::cout << "[" << name() << "] Receive IPv4 "
               << packet.sourceIp << " -> " << packet.destinationIp
               << " TTL=" << static_cast<int>(packet.ttl) << "\n";
 

@@ -98,7 +98,7 @@ void MagiSocket::listen(int backlog) {
     }
 
     backlog_ = std::max(1, backlog);
-    if (!hostNode_->tcpListen(localAddress_.port)) {
+    if (!hostNode_->tcpListen(localAddress_.ipAddress, localAddress_.port)) {
         throw MagiSocketException(MagiSocketError::AddressInUse,
                                   "TCP port " + std::to_string(localAddress_.port) +
                                       " already listening on host " +
@@ -150,9 +150,11 @@ void MagiSocket::connect(const std::string& ipAddress, std::uint16_t port) {
 
     std::string cleanIp = IPv4Packet::stripCidr(ipAddress);
     if (!hostNode_->tcpConnect(cleanIp, port)) {
+        hostNode_->tcpClose(cleanIp, port);
         throw MagiSocketException(MagiSocketError::ConnectionReset,
                                   "tcpConnect to " + cleanIp + ":" +
-                                      std::to_string(port) + " failed");
+                                      std::to_string(port) +
+                                      " did not reach ESTABLISHED");
     }
 
     if (localAddress_.ipAddress.empty()) {

@@ -111,7 +111,7 @@ std::optional<std::string> DNSClient::resolve(const std::string& hostname) {
 
     if (dnsServer_.ipAddress.empty()) {
         std::cout << "[" << hostNode_->name()
-                  << ":DNS] resolve gagal: DNS server belum dikonfigurasi\n";
+                  << ":DNS] resolve failed: DNS server is not configured\n";
         return std::nullopt;
     }
 
@@ -129,7 +129,7 @@ std::optional<std::string> DNSClient::resolve(const std::string& hostname) {
         socket.sendTo(payload, dnsServer_.ipAddress, dnsServer_.port);
     } catch (const MagiSocketException& ex) {
         std::cout << "[" << hostNode_->name()
-                  << ":DNS] sendTo gagal: " << ex.what() << "\n";
+                  << ":DNS] sendTo failed: " << ex.what() << "\n";
         return std::nullopt;
     }
 
@@ -146,7 +146,7 @@ std::optional<std::string> DNSClient::resolve(const std::string& hostname) {
 
     if (responseBytes.empty()) {
         std::cout << "[" << hostNode_->name()
-                  << ":DNS] tidak ada respons untuk " << key << "\n";
+                  << ":DNS] no response for " << key << "\n";
         return std::nullopt;
     }
 
@@ -155,21 +155,21 @@ std::optional<std::string> DNSClient::resolve(const std::string& hostname) {
         response = DNSMessage::fromBytes(responseBytes);
     } catch (const std::exception& ex) {
         std::cout << "[" << hostNode_->name()
-                  << ":DNS] gagal mem-parse respons: " << ex.what() << "\n";
+                  << ":DNS] failed to parse response: " << ex.what() << "\n";
         return std::nullopt;
     }
 
     if (response.header.id != queryId) {
         std::cout << "[" << hostNode_->name()
-                  << ":DNS] respons ID tidak cocok (got=" << response.header.id
+                  << ":DNS] response ID mismatch (got=" << response.header.id
                   << " expected=" << queryId << ")\n";
         return std::nullopt;
     }
 
     if (response.header.responseCode != DNSResponseCode::NoError) {
-        std::cout << "[" << hostNode_->name() << ":DNS] respons "
+        std::cout << "[" << hostNode_->name() << ":DNS] response "
                   << rcodeName(response.header.responseCode)
-                  << " untuk " << key << "\n";
+                  << " for " << key << "\n";
         return std::nullopt;
     }
 
@@ -184,7 +184,7 @@ std::optional<std::string> DNSClient::resolve(const std::string& hostname) {
     }
 
     std::cout << "[" << hostNode_->name()
-              << ":DNS] respons tidak memuat A-record untuk " << key << "\n";
+              << ":DNS] response does not contain an A record for " << key << "\n";
     return std::nullopt;
 }
 

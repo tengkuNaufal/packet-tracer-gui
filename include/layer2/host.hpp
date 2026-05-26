@@ -106,6 +106,7 @@ public:
     ByteBuffer udpRead(std::uint16_t port);
     std::optional<UdpDatagramRecord> udpReadFrom(std::uint16_t port);
     bool tcpListen(std::uint16_t port);
+    bool tcpListen(const std::string& localIp, std::uint16_t port);
     std::optional<TCPFourTuple> tcpAccept(const std::string& localIp,
                                           std::uint16_t localPort);
     bool tcpConnect(const std::string& destinationIp, std::uint16_t destinationPort);

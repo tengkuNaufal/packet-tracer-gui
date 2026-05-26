@@ -35,9 +35,9 @@ ByteBuffer UDPDatagram::toBytes() const {
 void UDPDatagram::fromBytes(const ByteBuffer& raw) {
     if (raw.size() < kUDPHeaderBytes) {
         throw std::invalid_argument(
-            "UDPDatagram::fromBytes — butuh min " +
-            std::to_string(kUDPHeaderBytes) + " byte, diterima " +
-            std::to_string(raw.size()) + " byte.");
+            "UDPDatagram::fromBytes - needs at least " +
+            std::to_string(kUDPHeaderBytes) + " bytes, received " +
+            std::to_string(raw.size()) + " bytes.");
     }
 
     sourcePort      = readUint16Be(raw, 0);

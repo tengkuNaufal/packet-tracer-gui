@@ -3,3 +3,8 @@
 build/
 bin/*
 !bin/.gitkeep
+
+# Python local environment/cache
+.venv/
+__pycache__/
+*.py[cod]

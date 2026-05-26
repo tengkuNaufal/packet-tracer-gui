@@ -17,7 +17,7 @@ void Packet::pushUint32Be(ByteBuffer& buf, uint32_t val) {
 uint16_t Packet::readUint16Be(const ByteBuffer& buf, size_t offset) {
     if (offset + 1 >= buf.size()) {
         throw std::invalid_argument(
-            "Packet::readUint16Be — buffer terlalu pendek pada offset " +
+            "Packet::readUint16Be - buffer is too short at offset " +
             std::to_string(offset));
     }
     return (static_cast<uint16_t>(buf[offset])     << 8) |
@@ -27,7 +27,7 @@ uint16_t Packet::readUint16Be(const ByteBuffer& buf, size_t offset) {
 uint32_t Packet::readUint32Be(const ByteBuffer& buf, size_t offset) {
     if (offset + 3 >= buf.size()) {
         throw std::invalid_argument(
-            "Packet::readUint32Be — buffer terlalu pendek pada offset " +
+            "Packet::readUint32Be - buffer is too short at offset " +
             std::to_string(offset));
     }
     return (static_cast<uint32_t>(buf[offset])     << 24) |

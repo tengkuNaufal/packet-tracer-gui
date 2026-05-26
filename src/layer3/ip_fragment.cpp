@@ -10,7 +10,7 @@ std::vector<IPv4Packet> IPFragmenter::fragment(const IPv4Packet& packet, std::si
 
     if (packet.flags & kIPFlagDF) {
         throw std::runtime_error(
-            "IPFragmenter: paket dengan DF bit tidak bisa difragmentasi");
+            "IPFragmenter: packet with DF bit cannot be fragmented");
     }
 
     if (headerSize + packet.payload.size() <= mtu) {
@@ -20,7 +20,7 @@ std::vector<IPv4Packet> IPFragmenter::fragment(const IPv4Packet& packet, std::si
     std::size_t maxPayloadPerFragment = ((mtu - headerSize) / 8) * 8;
     if (maxPayloadPerFragment == 0) {
         throw std::runtime_error(
-            "IPFragmenter: MTU terlalu kecil untuk fragmentasi (min " +
+            "IPFragmenter: MTU is too small for fragmentation (min " +
             std::to_string(headerSize + 8) + " byte)");
     }
 
@@ -32,7 +32,7 @@ std::vector<IPv4Packet> IPFragmenter::fragment(const IPv4Packet& packet, std::si
         if (id == 0) id = 0x1234;
     }
 
-    std::cout << "[IP] Fragmentasi " << packet.sourceIp
+    std::cout << "[IP] Fragment " << packet.sourceIp
               << " -> " << packet.destinationIp
               << " id=" << id
               << " total=" << (headerSize + packet.payload.size()) << "B"
@@ -126,7 +126,7 @@ std::optional<IPv4Packet> IPReassembler::insert(const IPv4Packet& frag) {
     complete.totalLength      = static_cast<std::uint16_t>(complete.headerLengthBytes() + complete.payload.size());
     complete.recomputeChecksum();
 
-    std::cout << "[IP] Reassembly selesai: " << frag.sourceIp
+    std::cout << "[IP] Reassembly complete: " << frag.sourceIp
               << " -> " << frag.destinationIp
               << " id=" << frag.identification
               << " total=" << complete.payload.size() << "B\n";

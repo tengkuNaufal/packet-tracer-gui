@@ -124,6 +124,29 @@ const char* dhcpClientStateName(DHCPClientState state) {
     return "UNKNOWN";
 }
 
+constexpr std::size_t kHelpCommandWidth = 78;
+constexpr std::size_t kHelpGapWidth = 4;
+
+void printHelpSection(const std::string& title) {
+    std::cout << title << "\n";
+}
+
+void printHelpRow(const std::string& command, const std::string& description = "") {
+    std::string gap(kHelpGapWidth, ' ');
+    if (description.empty()) {
+        std::cout << "  " << command << "\n";
+        return;
+    }
+
+    if (command.size() > kHelpCommandWidth) {
+        std::cout << "  " << command << gap << description << "\n";
+        return;
+    }
+
+    std::cout << "  " << std::left << std::setw(static_cast<int>(kHelpCommandWidth))
+              << command << gap << description << std::right << "\n";
+}
+
 } // namespace
 
 CLI::CLI() : topology_(std::make_unique<Topology>()) {}
@@ -151,6 +174,9 @@ int CLI::run() {
         }
         if (!handleCommand(line)) {
             return 0;
+        }
+        if (line.find_first_not_of(" \t\r\n") != std::string::npos) {
+            std::cout << '\n';
         }
     }
 }
@@ -587,7 +613,8 @@ void CLI::cmdShow(const Tokens& tokens) {
             if (!a || !b) continue;
             std::cout << "  " << a->node()->name() << ":" << a->portNumber()
                       << " <-> " << b->node()->name() << ":" << b->portNumber()
-                      << "  delay=" << l->delayMs() << "ms\n";
+                      << "  delay=" << l->delayMs() << "ms"
+                      << "  mtu=" << l->mtu() << "B\n";
         }
         return;
     }
@@ -991,14 +1018,14 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
         DNSClient* client = host->dnsClient();
         if (client == nullptr) {
             std::cout << "[" << host->name()
-                      << ":DNS] resolver belum dikonfigurasi"
-                      << " (gunakan 'dns_config <ip>' atau lakukan dhcp_discover dulu).\n";
+                      << ":DNS] resolver is not configured"
+                      << " (use 'dns_config <ip>' or run dhcp_discover first).\n";
             return;
         }
         auto resolved = client->resolve(tokens[2]);
         if (!resolved.has_value()) {
             std::cout << "[" << host->name() << ":DNS] query "
-                      << tokens[2] << " gagal\n";
+                      << tokens[2] << " failed\n";
         } else {
             std::cout << "[" << host->name() << ":DNS] " << tokens[2]
                       << " -> " << *resolved << "\n";
@@ -1075,7 +1102,7 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
             const DNSServer* server = host->dnsServer();
             if (server == nullptr) {
                 std::cout << "[" << host->name()
-                          << ":DNS] server belum dikonfigurasi\n";
+                          << ":DNS] server is not configured\n";
                 return;
             }
             const auto& records = server->zone();
@@ -1388,8 +1415,7 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
             return;
         }
         std::cout << "Usage: " << router->name()
-                  << " ip route\n   or: " << router->name()
-                  << " ip route add <dest/cidr> <next_hop|0.0.0.0> <port> [vlan]\n   or: "
+                  << " ip route\n   or: "
                   << router->name()
                   << " ip address <port> <ip/cidr> [vlan]\n";
         return;
@@ -1607,8 +1633,8 @@ void CLI::cmdHostPing(Host* host, const Tokens& tokens) {
 
     if (host->ipAddress().empty()) {
         std::cout << "[" << host->name()
-                  << "] ping gagal: host belum punya IP. "
-                  << "Set dulu via 'ipconfig <ip/cidr> [gateway]'.\n";
+                  << "] ping failed: host has no IP address. "
+                  << "Configure it first with 'ipconfig <ip/cidr> [gateway]'.\n";
         return;
     }
 
@@ -1712,8 +1738,8 @@ void CLI::cmdHostTraceroute(Host* host, const Tokens& tokens) {
 
     if (host->ipAddress().empty()) {
         std::cout << "[" << host->name()
-                  << "] traceroute gagal: host belum punya IP. "
-                  << "Set dulu via 'ipconfig <ip/cidr> [gateway]'.\n";
+                  << "] traceroute failed: host has no IP address. "
+                  << "Configure it first with 'ipconfig <ip/cidr> [gateway]'.\n";
         return;
     }
 

@@ -50,7 +50,7 @@ void DNSServer::start() {
             listener_.reset();
             throw std::runtime_error(
                 std::string("[") + hostNode_->name() +
-                ":DNS] bind gagal: " + ex.what());
+                ":DNS] bind failed: " + ex.what());
         }
     }
 
@@ -103,7 +103,7 @@ bool DNSServer::isRunning() const {
 void DNSServer::addARecord(const std::string& hostname, const std::string& ipAddress, std::uint32_t ttlSeconds) {
     std::string key = normalizeHostname(hostname);
     if (key.empty()) {
-        throw std::invalid_argument("DNS zone record hostname tidak boleh kosong");
+        throw std::invalid_argument("DNS zone record hostname cannot be empty");
     }
 
     DNSZoneRecord record;
@@ -123,7 +123,7 @@ void DNSServer::removeRecord(const std::string& hostname) {
     if (it != zone_.end()) {
         zone_.erase(it);
         std::cout << "[" << hostNode_->name()
-                  << ":DNS] Zone record dihapus: " << key << "\n";
+                  << ":DNS] Zone record removed: " << key << "\n";
     }
 }
 
@@ -144,9 +144,9 @@ void DNSServer::handleDatagram(const ByteBuffer& payload, const MagiSocketAddres
         query = DNSMessage::fromBytes(payload);
     } catch (const std::exception& ex) {
         std::cout << "[" << hostNode_->name()
-                  << ":DNS] Gagal parse query dari "
+                  << ":DNS] Failed to parse query from "
                   << sourceAddress.ipAddress << ":"
-                  << sourceAddress.port << " — " << ex.what() << "\n";
+                  << sourceAddress.port << " - " << ex.what() << "\n";
         return;
     }
 
@@ -154,7 +154,7 @@ void DNSServer::handleDatagram(const ByteBuffer& payload, const MagiSocketAddres
 
     if (query.questions.empty()) {
         std::cout << "[" << hostNode_->name()
-                  << ":DNS] Query tanpa question section, diabaikan\n";
+                  << ":DNS] Query without question section, ignored\n";
         return;
     }
 
@@ -163,7 +163,7 @@ void DNSServer::handleDatagram(const ByteBuffer& payload, const MagiSocketAddres
 
     std::cout << "[" << hostNode_->name() << ":DNS] Query id="
               << query.header.id << " QNAME=" << normalized
-              << " dari " << sourceAddress.ipAddress
+              << " from " << sourceAddress.ipAddress
               << ":" << sourceAddress.port << "\n";
 
     auto record = lookup(normalized);
@@ -183,7 +183,7 @@ void DNSServer::handleDatagram(const ByteBuffer& payload, const MagiSocketAddres
         response = DNSMessage::nxdomainFor(query);
 
         std::cout << "[" << hostNode_->name() << ":DNS] Response NXDOMAIN: "
-                  << normalized << " tidak ada di zone\n";
+                  << normalized << " does not exist in zone\n";
     }
 
     ByteBuffer responseBytes = response.toBytes();
@@ -198,7 +198,7 @@ void DNSServer::handleDatagram(const ByteBuffer& payload, const MagiSocketAddres
         }
     } catch (const MagiSocketException& ex) {
         std::cout << "[" << hostNode_->name()
-                  << ":DNS] Gagal kirim response: " << ex.what() << "\n";
+                  << ":DNS] Failed to send response: " << ex.what() << "\n";
     }
 }
 
