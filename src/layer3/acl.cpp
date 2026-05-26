@@ -39,6 +39,12 @@ void AccessControlList::addRule(ACLRule rule) {
     rules_.push_back(std::move(rule));
 }
 
+bool AccessControlList::removeRule(std::size_t index) {
+    if (index >= rules_.size()) return false;
+    rules_.erase(rules_.begin() + static_cast<std::ptrdiff_t>(index));
+    return true;
+}
+
 void AccessControlList::clear() {
     rules_.clear();
 }

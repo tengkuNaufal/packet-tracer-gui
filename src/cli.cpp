@@ -157,7 +157,7 @@ void CLI::loadInitial(const std::string& filename) {
         topology_->load(filename);
         std::cout << "Loaded topology from " << filename << "\n";
     } catch (const std::exception& e) {
-        std::cerr << "Failed to load " << filename << ": " << e.what() << "\n";
+        std::cout << "Failed to load " << filename << ": " << e.what() << "\n";
     }
 }
 
@@ -189,14 +189,14 @@ bool CLI::handleCommand(const std::string& line) {
     try {
         keepRunning = dispatch(tokens);
     } catch (const std::exception& e) {
-        std::cerr << "Error: " << e.what() << "\n";
+        std::cout << "Error: " << e.what() << "\n";
     }
 
     if (keepRunning) {
         try {
             topology_->pollAllL7Services();
         } catch (const std::exception& e) {
-            std::cerr << "Service tick error: " << e.what() << "\n";
+            std::cout << "Service tick error: " << e.what() << "\n";
         }
     }
     return keepRunning;
@@ -217,6 +217,7 @@ bool CLI::dispatch(const Tokens& tokens) {
     if (head == "show")                    { cmdShow(tokens);     return true; }
     if (head == "visualize")               { cmdVisualize(tokens); return true; }
     if (head == "clear" || head == "cls")  { cmdClear();          return true; }
+    if (head == "reset")                   { cmdReset();          return true; }
     if (head == "version")                 { cmdVersion();        return true; }
 
     if (topology_->hasNode(head)) {
@@ -265,6 +266,7 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <host> http_get <url>                        HTTP GET via DNS+TCP\n"
                 "  <host> http_server start [file] [web_root]   start HTTP server :80\n"
                 "  <host> http_server stop | poll [max]         control HTTP server loop\n"
+                "  <host> dhcp_server bindings                  list active DHCP leases\n"
                 "  <host> show interface                        show host interface info\n";
             return;
         }
@@ -292,102 +294,94 @@ void CLI::cmdHelp(const Tokens& tokens) {
                 "  <router> arp -d                              clear ARP cache\n"
                 "  <router> ip address <port> <ip/cidr> [vlan]  add routed interface\n"
                 "  <router> ip address remove <port>            remove routed interface\n"
+                "  <router> ip route add <dest/cidr> <next_hop|0.0.0.0> <port> [vlan]\n"
                 "  <router> acl add permit|deny <src> <dst> [proto] [src_port] [dst_port]\n"
+                "  <router> acl remove <index>                  remove single ACL rule (1-based)\n"
                 "  <router> acl show                            show ACL rules\n"
                 "  <router> acl clear                           clear ACL rules\n"
                 "  <router> nat inside <port>                   mark NAT inside interface\n"
                 "  <router> nat outside <port>                  mark NAT outside interface\n"
                 "  <router> nat show                            show NAT/PAT table\n"
+                "  <router> nat clear                           drop all NAT translations\n"
                 "  <router> rip show                            show RIP local/learned routes\n"
                 "  <router> rip update                          broadcast RIP update\n";
             return;
         }
     }
 
-    printHelpSection("General");
-    printHelpRow("help [host|switch|router]", "Show topic-specific help");
-    printHelpRow("version", "Show simulator version");
-    printHelpRow("clear | cls", "Clear screen");
-    printHelpRow("exit | quit", "Close simulator");
-
-    std::cout << "\n";
-    printHelpSection("Topology");
-    printHelpRow("create host <name> [ip/cidr] [gateway]", "Create a host");
-    printHelpRow("create switch <name> [num_ports]", "Create a switch");
-    printHelpRow("create router <name>", "Create a router");
-    printHelpRow("delete <device>", "Remove a device and its links");
-    printHelpRow("link <device1> <device2> [delay_ms] [mtu]", "Connect two interfaces; use name or name:port");
-    printHelpRow("unlink <device1> <device2>", "Disconnect two interfaces");
-    printHelpRow("topology", "List nodes, links, applications");
-    printHelpRow("show <topology|hosts|switches|routers|links|applications>", "Show topology data");
-    printHelpRow("visualize [filename.svg|.png]", "Export Graphviz topology");
-    printHelpRow("save [filename]", "Save topology (default: topology.json)");
-    printHelpRow("load [filename]", "Load topology (default: topology.json)");
-
-    std::cout << "\n";
-    printHelpSection("Layer 2");
-    printHelpRow("<host> arp [-d]", "Show or clear ARP cache");
-    printHelpRow("<host> arping <ip>", "Send ARP request only");
-    printHelpRow("<host> ipconfig [<ip/cidr> [gateway]]", "Show or set IP config");
-    printHelpRow("<host> show interface", "Show host interface state");
-    printHelpRow("<switch> mac [-d]", "Show or clear MAC table");
-    printHelpRow("<switch> vlan <port> access <id> | trunk", "Configure VLAN mode");
-    printHelpRow("<switch> show mac", "Show MAC table");
-    printHelpRow("<switch> show vlan | interfaces", "Inspect switch state");
-
-    std::cout << "\n";
-    printHelpSection("Layer 3");
-    printHelpRow("<host> ping <ip> [count] [ttl]", "Send ICMP Echo Requests");
-    printHelpRow("<host> traceroute <ip> [hops]", "Trace route with TTL probes");
-    printHelpRow("<router> route", "Show routing table (LPM)");
-    printHelpRow("<router> show ip interface brief", "Show IP/CIDR per port");
-    printHelpRow("<router> show interfaces", "Show router interface details");
-    printHelpRow("<router> arp [-d]", "Show or clear router ARP cache");
-    printHelpRow("<router> ip address <port> <ip/cidr> [vlan]", "Add routed interface");
-    printHelpRow("<router> ip address remove <port>", "Remove routed interface");
-    printHelpRow("<router> rip show", "Show RIP routes");
-    printHelpRow("<router> rip update", "Broadcast RIP update");
-    printHelpRow("<router> acl add permit|deny <src> <dst> [proto] [src_port] [dst_port]", "Add ACL rule");
-    printHelpRow("<router> acl show | clear", "Inspect or clear ACL rules");
-    printHelpRow("<router> nat inside <port>", "Mark private-side interface");
-    printHelpRow("<router> nat outside <port>", "Mark public-side interface");
-    printHelpRow("<router> nat show", "Show PAT translations");
-
-    std::cout << "\n";
-    printHelpSection("Layer 4 UDP");
-    printHelpRow("<host> udp_listen <port>", "Open UDP listener");
-    printHelpRow("<host> udp_send <ip> <port> <data>", "Send UDP datagram");
-    printHelpRow("<host> udp_read <port>", "Read one UDP payload");
-
-    std::cout << "\n";
-    printHelpSection("Layer 4 TCP");
-    printHelpRow("<host> tcp_listen <port>", "Open TCP listener");
-    printHelpRow("<host> tcp_connect <ip> <port>", "Start TCP handshake");
-    printHelpRow("<host> tcp_send <ip> <port> <data>", "Send TCP data");
-    printHelpRow("<host> tcp_send_ooo <ip> <port> <a> <b>", "Send out-of-order chunks");
-    printHelpRow("<host> tcp_read <ip> <port> [max_bytes]", "Read TCP receive buffer");
-    printHelpRow("<host> tcp_close <ip> <port>", "Close TCP connection");
-    printHelpRow("<host> sockets", "Show transport sockets");
-
-    std::cout << "\n";
-    printHelpSection("Layer 7 DHCP");
-    printHelpRow("<host> dhcp_server start <start_ip> <end_ip> <mask> <gateway> <dns> [lease]", "Start DHCP server");
-    printHelpRow("<host> dhcp_server stop | poll [max]", "Control DHCP server loop");
-    printHelpRow("<host> dhcp_discover", "Send DHCP DISCOVER");
-    printHelpRow("<host> dhcp_poll [max]", "Process DHCP datagrams");
-
-    std::cout << "\n";
-    printHelpSection("Layer 7 DNS / HTTP");
-    printHelpRow("<host> dns_config <ip> [port]", "Set DNS resolver");
-    printHelpRow("<host> dns_query <name>", "Resolve via configured DNS");
-    printHelpRow("<host> dns_server start [ip] [port]", "Start local DNS server");
-    printHelpRow("<host> dns_server stop | poll [max]", "Control DNS server loop");
-    printHelpRow("<host> dns_server add <name> <ip> [ttl]", "Add A-record to zone");
-    printHelpRow("<host> dns_server remove <name>", "Remove A-record");
-    printHelpRow("<host> dns_server list", "Show zone records");
-    printHelpRow("<host> http_get <url>", "Perform HTTP GET");
-    printHelpRow("<host> http_server start [file] [root]", "Start static HTTP server :80");
-    printHelpRow("<host> http_server stop | poll [max]", "Control HTTP server loop");
+    std::cout <<
+        "Topology management:\n"
+        "  create <host|router|switch> <name> [args]\n"
+        "  delete <device>                         remove a device and its links\n"
+        "  link   <device1> <device2> [delay_ms] [mtu]\n"
+        "         device may be written as name or name:port\n"
+        "  link mtu   <device1> <device2> <bytes>     update existing link MTU\n"
+        "  link delay <device1> <device2> <ms>        update existing link delay\n"
+        "  unlink <device1> <device2>\n"
+        "  topology                                 list nodes, links, applications\n"
+        "  show <topology|hosts|switches|routers|links|applications>\n"
+        "  visualize [filename.svg|.png]             export Graphviz-rendered topology\n"
+        "  save  [filename]                         (default: topology.json)\n"
+        "  load  [filename]                         (default: topology.json)\n"
+        "  clear | cls                              clear screen\n"
+        "  reset                                    clear all nodes/links/state\n"
+        "  version                                  show simulator version\n"
+        "  help [host|switch|router]                topic-specific help\n"
+        "  exit | quit\n"
+        "\n"
+        "Layer 3 testing:\n"
+        "  <host> ping <ip> [count] [ttl]   send ICMP Echo Requests\n"
+        "  <host> traceroute <ip> [hops]    trace route hop-by-hop via ICMP TTL probes\n"
+        "  <router> route                   show routing table (LPM)\n"
+        "  <router> show ip interface brief show IP/CIDR per port\n"
+        "  <router> arp [-d]                show or clear router ARP cache\n"
+        "  <router> rip show                show RIP local/learned routes\n"
+        "  <router> rip update              broadcast RIP update\n"
+        "  <router> acl add permit|deny <src_ip/mask> <dst_ip/mask> [proto] [src_port] [dst_port]\n"
+        "  <router> acl show | clear        inspect or clear ACL rules\n"
+        "  <router> nat inside <port>       mark private-side interface\n"
+        "  <router> nat outside <port>      mark public-side interface\n"
+        "  <router> nat show                show PAT translations\n"
+        "\n"
+        "Layer 2 inspection:\n"
+        "  <host> arping <ip>          send ARP request only\n"
+        "  <host> arp [-d]             show or clear ARP cache\n"
+        "  <host> ipconfig [<ip/cidr> [gateway]]    show or set IP\n"
+        "  <switch> mac [-d]           show or clear MAC address table\n"
+        "  <switch> vlan <port> access <id> | trunk\n"
+        "  <switch> show vlan | interfaces\n"
+        "\n"
+        "Layer 4 testing:\n"
+        "  <host> udp_listen <port>\n"
+        "  <host> udp_send <ip> <port> <data>\n"
+        "  <host> udp_read <port>\n"
+        "\n"
+        "Layer 7 DHCP testing:\n"
+        "  <host> dhcp_server start <start_ip> <end_ip> <mask> <gateway> <dns> [lease_seconds]\n"
+        "  <host> dhcp_server stop | poll [max_datagrams]\n"
+        "  <host> dhcp_discover\n"
+        "  <host> dhcp_poll [max_datagrams]\n"
+        "\n"
+        "Layer 4 TCP testing:\n"
+        "  <host> tcp_listen <port>\n"
+        "  <host> tcp_connect <ip> <port>\n"
+        "  <host> tcp_send <ip> <port> <data>\n"
+        "  <host> tcp_send_ooo <ip> <port> <first> <second>\n"
+        "  <host> tcp_read <ip> <port> [max_bytes]\n"
+        "  <host> tcp_close <ip> <port>\n"
+        "  <host> sockets\n"
+        "\n"
+        "Layer 7 DNS / HTTP:\n"
+        "  <host> dns_config <ip> [port]            set DNS resolver\n"
+        "  <host> dns_query <name>                  resolve via configured DNS\n"
+        "  <host> dns_server start [ip] [port]      bind local DNS server\n"
+        "  <host> dns_server stop | poll [max]      control DNS server loop\n"
+        "  <host> dns_server add <name> <ip> [ttl]  add A-record to zone\n"
+        "  <host> dns_server remove <name>          remove A-record\n"
+        "  <host> dns_server list                   show zone records\n"
+        "  <host> http_get <url>                    perform HTTP GET\n"
+        "  <host> http_server start [file] [root]   start static HTTP server :80\n"
+        "  <host> http_server stop | poll [max]     control HTTP server loop\n";
 }
 
 void CLI::cmdCreate(const Tokens& tokens) {
@@ -469,9 +463,58 @@ void CLI::cmdRemoveNode(const Tokens& tokens) {
 
 void CLI::cmdLink(const Tokens& tokens) {
     if (tokens.size() < 3) {
-        std::cout << "Usage: link <device1> <device2> [delay_ms] [mtu]\n";
+        std::cout << "Usage: link <device1> <device2> [delay_ms] [mtu]\n"
+                  << "   or: link mtu   <device1> <device2> <bytes>\n"
+                  << "   or: link delay <device1> <device2> <ms>\n";
         return;
     }
+
+    if (tokens[1] == "mtu" || tokens[1] == "delay") {
+        const std::string& sub = tokens[1];
+        if (tokens.size() < 5) {
+            std::cout << "Usage: link " << sub
+                      << " <device1> <device2> <"
+                      << (sub == "mtu" ? "bytes" : "ms") << ">\n";
+            return;
+        }
+        const std::string& devA = tokens[2];
+        const std::string& devB = tokens[3];
+
+        Link* found = nullptr;
+        for (const auto& link : topology_->links()) {
+            Node* na = link->interfaceA()->node();
+            Node* nb = link->interfaceB()->node();
+            if ((na->name() == devA && nb->name() == devB) ||
+                (na->name() == devB && nb->name() == devA)) {
+                found = link.get();
+                break;
+            }
+        }
+        if (!found) {
+            std::cout << "No matching link found between " << devA
+                      << " and " << devB << "\n";
+            return;
+        }
+
+        try {
+            if (sub == "mtu") {
+                std::size_t mtu = static_cast<std::size_t>(
+                    parseIntegerArgument(tokens[4], "mtu"));
+                found->setMtu(mtu);
+                std::cout << "Link " << devA << " <-> " << devB
+                          << " MTU updated to " << mtu << " bytes\n";
+            } else {
+                int delay = parseIntegerArgument(tokens[4], "delay_ms");
+                found->setDelayMs(delay);
+                std::cout << "Link " << devA << " <-> " << devB
+                          << " delay updated to " << delay << " ms\n";
+            }
+        } catch (const std::exception& e) {
+            std::cout << "Failed to update link: " << e.what() << "\n";
+        }
+        return;
+    }
+
     int delay = (tokens.size() >= 4)
         ? parseIntegerArgument(tokens[3], "delay_ms")
         : 0;
@@ -601,6 +644,11 @@ void CLI::cmdClear() {
 #else
     std::system("clear");
 #endif
+}
+
+void CLI::cmdReset() {
+    topology_->clear();
+    std::cout << "Simulation reset: all nodes, links, and state cleared\n";
 }
 
 void CLI::cmdVersion() {
@@ -787,6 +835,31 @@ void CLI::cmdHostAction(Host* host, const Tokens& tokens) {
             std::size_t handled = host->dhcpServerPoll(maxDatagrams);
             std::cout << "[" << host->name() << ":DHCP] server poll handled "
                       << handled << " datagram(s)\n";
+            return;
+        }
+
+        if (sub == "bindings") {
+            const DHCPServer* server = host->dhcpServer();
+            if (!server) {
+                std::cout << "[" << host->name()
+                          << ":DHCP] no DHCP server configured on this host\n";
+                return;
+            }
+            const auto& leases = server->allLeases();
+            std::cout << "[" << host->name() << ":DHCP] bindings ("
+                      << leases.size() << "):\n";
+            if (leases.empty()) {
+                std::cout << "  <empty>\n";
+                return;
+            }
+            std::cout << "  MAC                 IP               LEASE(s)  EXPIRES(tick)\n";
+            for (const auto& kv : leases) {
+                const DHCPLease& lease = kv.second;
+                std::cout << "  " << std::left << std::setw(19) << lease.macAddress
+                          << " " << std::setw(16) << lease.ipAddress
+                          << " " << std::setw(9) << lease.leaseTimeSeconds
+                          << " " << lease.expiresAtTick << "\n";
+            }
             return;
         }
 
@@ -1255,6 +1328,40 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
 
     if (action == "ip") {
         if (tokens.size() >= 3 && tokens[2] == "route") {
+            if (tokens.size() >= 4 && tokens[3] == "add") {
+                if (tokens.size() < 7) {
+                    std::cout << "Usage: " << router->name()
+                              << " ip route add <dest/cidr> <next_hop|0.0.0.0> <port> [vlan]\n";
+                    return;
+                }
+                const std::string& destCidr = tokens[4];
+                const std::string& nextHop = tokens[5];
+                int port = parseIntegerArgument(tokens[6], "port");
+                int vlanId = EthernetFrame::kNoVlan;
+                if (tokens.size() >= 8) {
+                    int parsed = parseIntegerArgument(tokens[7], "vlan");
+                    if (parsed != 0) {
+                        vlanId = parsed;
+                    }
+                }
+                try {
+                    router->addRoute(destCidr, nextHop, port, vlanId);
+                } catch (const std::exception& e) {
+                    std::cout << "[" << router->name()
+                              << "] ip route add failed: " << e.what() << "\n";
+                    return;
+                }
+                std::cout << "[" << router->name()
+                          << "] static route added: " << destCidr
+                          << " via " << nextHop
+                          << " out port " << port;
+                if (vlanId != EthernetFrame::kNoVlan) {
+                    std::cout << " vlan=" << vlanId;
+                }
+                std::cout << "\n";
+                broadcastRipUpdates("ip route add");
+                return;
+            }
             router->printRoutingTable(std::cout);
             return;
         }
@@ -1317,7 +1424,7 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
     if (action == "acl") {
         if (tokens.size() < 3) {
             std::cout << "Usage: " << router->name()
-                    << " acl <add|show|clear> ...\n";
+                    << " acl <add|remove|show|clear> ...\n";
             return;
         }
 
@@ -1331,6 +1438,30 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
         if (sub == "clear") {
             router->clearAclRules();
             std::cout << "[" << router->name() << "] ACL cleared\n";
+            return;
+        }
+
+        if (sub == "remove") {
+            if (tokens.size() < 4) {
+                std::cout << "Usage: " << router->name()
+                          << " acl remove <index>\n"
+                          << "(index is 1-based, see '" << router->name()
+                          << " acl show')\n";
+                return;
+            }
+            int idx = parseIntegerArgument(tokens[3], "index");
+            if (idx <= 0) {
+                std::cout << "ACL index must be >= 1\n";
+                return;
+            }
+            bool ok = router->removeAclRule(static_cast<std::size_t>(idx - 1));
+            if (ok) {
+                std::cout << "[" << router->name()
+                          << "] ACL rule " << idx << " removed\n";
+            } else {
+                std::cout << "[" << router->name()
+                          << "] no ACL rule at index " << idx << "\n";
+            }
             return;
         }
 
@@ -1379,11 +1510,19 @@ void CLI::cmdRouterAction(Router* router, const Tokens& tokens) {
     if (action == "nat") {
         if (tokens.size() < 3) {
             std::cout << "Usage: " << router->name()
-                    << " nat <inside|outside|show> ...\n";
+                    << " nat <inside|outside|show|clear> ...\n";
             return;
         }
 
         const std::string& sub = tokens[2];
+
+        if (sub == "clear") {
+            std::size_t n = router->natTranslationCount();
+            router->clearNatTranslations();
+            std::cout << "[" << router->name()
+                      << "] NAT translations cleared (" << n << " removed)\n";
+            return;
+        }
 
         if (sub == "inside") {
             if (tokens.size() < 4) {

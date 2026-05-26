@@ -1157,6 +1157,10 @@ void Router::addAclRule(const ACLRule& rule) {
     acl_.addRule(rule);
 }
 
+bool Router::removeAclRule(std::size_t index) {
+    return acl_.removeRule(index);
+}
+
 void Router::clearAclRules() {
     acl_.clear();
 }
@@ -1179,6 +1183,14 @@ void Router::markNatOutside(int port) {
                                  std::to_string(port));
     }
     nat_.markOutside(port);
+}
+
+void Router::clearNatTranslations() {
+    nat_.clearTranslations();
+}
+
+std::size_t Router::natTranslationCount() const {
+    return nat_.translationCount();
 }
 
 void Router::printNatTable(std::ostream& out) const {

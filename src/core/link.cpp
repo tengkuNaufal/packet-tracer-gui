@@ -45,6 +45,13 @@ int Link::delayMs() const {
     return delayMs_;
 }
 
+void Link::setDelayMs(int delayMs) {
+    if (delayMs < 0) {
+        throw std::invalid_argument("Link delay cannot be negative");
+    }
+    delayMs_ = delayMs;
+}
+
 std::size_t Link::mtu() const {
     return mtu_;
 }

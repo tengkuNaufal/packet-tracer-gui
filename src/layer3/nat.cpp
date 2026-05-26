@@ -201,6 +201,15 @@ bool NATTable::translateInbound(IPv4Packet& packet, int ingressPort) {
     return rewriteTransport(packet, std::nullopt, entry->privatePort);
 }
 
+void NATTable::clearTranslations() {
+    translations_.clear();
+    nextPatPort_ = 40000;
+}
+
+std::size_t NATTable::translationCount() const {
+    return translations_.size();
+}
+
 void NATTable::print(std::ostream& out) const {
     out << "NAT inside ports:";
     if (insidePorts_.empty()) {
