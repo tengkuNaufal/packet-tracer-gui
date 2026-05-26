@@ -6,6 +6,7 @@
 #include "layer3/acl.hpp"
 #include "layer3/nat.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <iosfwd>
 #include <string>
@@ -106,11 +107,14 @@ public:
     void handleReceive(Interface* sourceInterface, const ByteBuffer& rawBytes) override;
 
     void addAclRule(const ACLRule& rule);
+    bool removeAclRule(std::size_t index);
     void clearAclRules();
     void printAclRules(std::ostream& out) const;
 
     void markNatInside(int port);
     void markNatOutside(int port);
+    void clearNatTranslations();
+    std::size_t natTranslationCount() const;
     void printNatTable(std::ostream& out) const;
 
 private:
